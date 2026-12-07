@@ -1,6 +1,8 @@
 .claude/
 __pycache__/
 .ruff_cache/
+.pytest_cache/
+.DS_Store
 .env
 kaggle.json
 *.zip
@@ -10,3 +12,6 @@ dataset/
 student_resource/
 work/
 output/candidate_pairs.tsv
+node_modules/
+entityres/frontend/dist/
+entityres/backend/uploads/
