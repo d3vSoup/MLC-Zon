@@ -17,7 +17,7 @@ import ResultsView from './ResultsView';
 import TopBar from './components/TopBar';
 
 const TYPEWRITER_PHRASES = [
-  'provably linked.',
+  'accurately linked.',
   'script-agnostic.',
   'precision-gated.',
   'zero-shot ready.',
