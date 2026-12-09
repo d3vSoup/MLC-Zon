@@ -244,6 +244,8 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
   const [showHistogram, setShowHistogram] = useState(true);
   const [hoveredBin, setHoveredBin] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [missing, setMissing] = useState(false); // job no longer exists on the server
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState(null);
 
@@ -263,11 +265,19 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
     if (!silent) setLoading(true);
     try {
       const decisionParam = activeTab === 'all' ? '' : `&decision=${activeTab}`;
+      const qParam = debouncedQuery.trim() ? `&q=${encodeURIComponent(debouncedQuery.trim())}` : '';
       const [analyticsRes, resultsRes] = await Promise.all([
         fetch(`/api/jobs/${jobId}/analytics`, { cache: 'no-store' }),
-        fetch(`/api/jobs/${jobId}/results?page=${page}&page_size=${PAGE_SIZE}${decisionParam}`, { cache: 'no-store' }),
+        fetch(`/api/jobs/${jobId}/results?page=${page}&page_size=${PAGE_SIZE}${decisionParam}${qParam}`, { cache: 'no-store' }),
       ]);
 
+      if (analyticsRes.status === 404 || resultsRes.status === 404) {
+        setMissing(true); // e.g. a bookmarked #/results/<id> after the server restarted
+        setResults([]);
+        setTotalCount(0);
+        return;
+      }
+      setMissing(false);
       if (analyticsRes.ok) {
         setAnalytics(await analyticsRes.json());
       }
@@ -287,26 +297,24 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [jobId, activeTab, page, showToast]);
+  }, [jobId, activeTab, page, debouncedQuery, showToast]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
-  const filteredResults = useMemo(() => {
-    if (!searchQuery.trim()) return results;
-    const q = searchQuery.toLowerCase();
-    return results.filter((r) => {
-      const textA = Object.values(r.record_a_data || {}).join(' ').toLowerCase();
-      const textB = Object.values(r.record_b_data || {}).join(' ').toLowerCase();
-      return (
-        String(r.record_a_id).toLowerCase().includes(q) ||
-        String(r.record_b_id).toLowerCase().includes(q) ||
-        textA.includes(q) ||
-        textB.includes(q)
-      );
-    });
-  }, [results, searchQuery]);
+  // Search runs on the server (all pages, not just the visible 50 rows); debounce the typing.
+  useEffect(() => {
+    if (searchQuery === debouncedQuery) return undefined;
+    const t = setTimeout(() => {
+      setDebouncedQuery(searchQuery);
+      setPage(1);
+      setFocusIdx(0);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [searchQuery, debouncedQuery]);
+
+  const filteredResults = results;
 
   const selectedPair = useMemo(
     () => filteredResults.find((r) => r.id === selectedPairId) || filteredResults[0] || null,
@@ -654,8 +662,7 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter this page: ID, name..."
-                  title="Filters the rows on the current page only"
+                  placeholder="Search ID, name, address..."
                   className="w-52 border-2 border-[var(--line-soft)] bg-[var(--surface)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--ink)] placeholder:text-[var(--faint)] focus:border-[var(--hot)] focus:outline-none"
                 />
               </div>
@@ -689,6 +696,17 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
           {loading ? (
             <div className="flex h-80 items-center justify-center font-mono text-xs text-[var(--muted)]">
               Loading resolved pairs...
+            </div>
+          ) : missing ? (
+            <div className="flex h-80 flex-col items-center justify-center gap-4 p-6 text-center">
+              <div className="font-mono text-xs font-bold uppercase text-[var(--red)]">This run no longer exists</div>
+              <p className="max-w-md text-xs text-[var(--muted)]">
+                Results are kept in server memory and expire after about an hour or when the server restarts.
+                Run the pipeline again to regenerate them.
+              </p>
+              <button type="button" onClick={() => setView('workspace')} className="btn-kinetic px-4 py-2 text-[11px]">
+                <span>Start a new run</span>
+              </button>
             </div>
           ) : filteredResults.length === 0 ? (
             <div className="flex h-80 items-center justify-center font-mono text-xs text-[var(--muted)]">
