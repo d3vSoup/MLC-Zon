@@ -17,11 +17,25 @@ import ResultsView from './ResultsView';
 import TopBar from './components/TopBar';
 
 const TYPEWRITER_PHRASES = [
-  'accurately linked.',
-  'script-agnostic.',
-  'precision-gated.',
-  'zero-shot ready.',
+  { text: 'accurately linked.', lang: 'EN · Latin' },
+  { text: 'सटीक जुड़ाव।', lang: 'HI · देवनागरी' },
+  { text: 'précisément lié.', lang: 'FR · Français' },
+  { text: 'সঠিক সংযোগ।', lang: 'BN · বাংলা' },
+  { text: 'சரியான இணைப்பு.', lang: 'TA · தமிழ்' },
+  { text: 'ఖచ్చితమైన లింక్.', lang: 'TE · తెలుగు' },
+  { text: 'ನಿಖರ ಜೋಡಣೆ.', lang: 'KN · ಕನ್ನಡ' },
+  { text: 'સચોਟ જોડાણ.', lang: 'GU · ગુજરાતી' },
+  { text: 'കൃത്യമായ ലിങ്ക്.', lang: 'ML · മലയാളം' },
+  { text: 'ਸਹੀ ਜੋੜ।', lang: 'PA · ਗੁਰਮੁਖੀ' },
 ];
+
+function splitGraphemes(str) {
+  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+    const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    return Array.from(seg.segment(str), (s) => s.segment);
+  }
+  return Array.from(str);
+}
 
 const EQ_TERMS = [
   'Indic Transliteration',
@@ -154,7 +168,8 @@ function CsvUploadPanel({ id, label, sideLabel, file, meta, onFileSelected, onCl
 function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
   const [scrollProgress, setScrollProgress] = useState(0);
   const [eqIdx, setEqIdx] = useState(0);
-  const [twText, setTwText] = useState(TYPEWRITER_PHRASES[0]);
+  const [twText, setTwText] = useState(TYPEWRITER_PHRASES[0].text);
+  const [twLang, setTwLang] = useState(TYPEWRITER_PHRASES[0].lang);
 
   useEffect(() => {
     const onScroll = () => {
@@ -176,35 +191,37 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
     if (reduced) return;
 
     let pi = 0;
-    let ci = TYPEWRITER_PHRASES[0].length;
+    let clusters = splitGraphemes(TYPEWRITER_PHRASES[0].text);
+    let ci = clusters.length;
     let del = true;
     let timeoutId;
 
     const tick = () => {
-      const phrase = TYPEWRITER_PHRASES[pi];
       if (del) {
         ci -= 1;
-        setTwText(phrase.substring(0, ci));
+        setTwText(clusters.slice(0, ci).join(''));
         if (ci === 0) {
           del = false;
           pi = (pi + 1) % TYPEWRITER_PHRASES.length;
-          timeoutId = setTimeout(tick, 450);
+          clusters = splitGraphemes(TYPEWRITER_PHRASES[pi].text);
+          setTwLang(TYPEWRITER_PHRASES[pi].lang);
+          timeoutId = setTimeout(tick, 380);
           return;
         }
-        timeoutId = setTimeout(tick, 40);
+        timeoutId = setTimeout(tick, 38);
       } else {
         ci += 1;
-        setTwText(phrase.substring(0, ci));
-        if (ci === phrase.length) {
+        setTwText(clusters.slice(0, ci).join(''));
+        if (ci >= clusters.length) {
           del = true;
-          timeoutId = setTimeout(tick, 2600);
+          timeoutId = setTimeout(tick, 2100);
           return;
         }
-        timeoutId = setTimeout(tick, 70);
+        timeoutId = setTimeout(tick, 68);
       }
     };
 
-    timeoutId = setTimeout(tick, 2000);
+    timeoutId = setTimeout(tick, 1800);
     return () => clearTimeout(timeoutId);
   }, []);
 
@@ -256,10 +273,17 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
           Multilingual Record Linkage · Dual-Channel Blocking · Expected-F0.5
         </div>
 
-        <h1 className="max-w-[18ch] text-5xl font-bold leading-[0.94] tracking-[-0.04em] text-[var(--ink)] sm:text-7xl lg:text-[6.2rem]">
+        <h1 className="text-5xl font-bold leading-[0.98] tracking-[-0.04em] text-[var(--ink)] sm:text-7xl lg:text-[5.8rem]">
           <span className="block">Every business</span>
           <span className="block">record</span>
-          <span className="block min-h-[1.05em] whitespace-nowrap text-[var(--hot)]">{twText || '\u00A0'}</span>
+          <span className="mt-1 flex flex-wrap items-baseline gap-4">
+            <span className="min-h-[1.12em] whitespace-nowrap text-[clamp(2.2rem,5.4vw,5.4rem)] text-[var(--hot)]">
+              {twText || '\u00A0'}
+            </span>
+            <span className="border-2 border-[var(--ink)] bg-[var(--surface)] px-2.5 py-1 font-mono text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--ink)] align-middle">
+              {twLang}
+            </span>
+          </span>
         </h1>
 
         <div className="mt-12 grid grid-cols-1 items-end gap-10 lg:grid-cols-2 lg:gap-14">
