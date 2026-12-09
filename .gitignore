@@ -15,3 +15,7 @@ output/candidate_pairs.tsv
 node_modules/
 entityres/frontend/dist/
 entityres/backend/uploads/
+
+.venv/
+*.log
+nohup.out
