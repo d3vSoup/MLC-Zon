@@ -89,6 +89,18 @@ The pipeline is structured into four decoupled, memory-efficient stages:
 
 ---
 
+## 🌐 EntityRes Web Workbench (`entityres/`)
+
+A small FastAPI + React app that demos the approach on three benchmark slices (India, US, France), plus a single-pair **Live Probe**.
+
+* **What it actually runs:** Indic transliteration and phonetic skeletons → dual-channel TF-IDF blocking (within country) → 20 string/address/house-number features → a Platt-calibrated LightGBM model → fixed decision thresholds (match ≥ 78%, review ≥ 35%). The XLM-RoBERTa cross-encoders, isotonic calibration and Bayesian expected-F0.5 decoding described below belong to the offline research pipeline in `code/`, not to this demo app.
+* **Run locally:** `bash run_entityres.sh` (backend on :8000, frontend on :5173), or start them separately — `cd entityres/backend && pip install -r requirements.txt && uvicorn main:app` and `cd entityres/frontend && npm install && npm run dev`.
+* **Tests:** `cd entityres/backend && python -m pytest -q`.
+* **Deployment:** frontend on Vercel (`/api/*` is rewritten to the backend in `entityres/frontend/vercel.json`), backend on Render (Python 3.12, see `entityres/backend/.python-version`). Free tiers sleep, so the first request can take ~30 s.
+* **Backend settings (env vars):** `ALLOWED_ORIGINS` (comma-separated, default `*`), `MAX_UPLOAD_BYTES` (default 20 MB), `MAX_ROWS` (default 5000), `STATE_TTL_S` (default 3600 — uploaded data and jobs live in memory and expire).
+
+---
+
 ## 📁 Repository Structure
 
 ```text
@@ -125,7 +137,7 @@ The pipeline is structured into four decoupled, memory-efficient stages:
 
 ### 1. Environment Setup
 
-It is recommended to use Python 3.11 in a virtual environment:
+It is recommended to use Python 3.11 (research pipeline) or 3.12 (web app) in a virtual environment:
 
 ```bash
 # Clone the repository

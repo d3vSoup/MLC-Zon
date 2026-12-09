@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
 
+const TARGETS = 'a, button, label, input, select, textarea, [role="button"], [role="tab"], tr[tabindex], .cursor-target';
+
 export default function KineticCursor() {
   const dotRef = useRef(null);
   const ringRef = useRef(null);
@@ -9,53 +11,65 @@ export default function KineticCursor() {
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!finePointer || reducedMotion) return;
 
-    document.body.classList.add('has-kinetic-cursor');
-
-    let mx = window.innerWidth / 2;
-    let my = window.innerHeight / 2;
-    let rx = mx;
-    let ry = my;
+    const dot = dotRef.current;
+    const ring = ringRef.current;
+    let mx = 0;
+    let my = 0;
+    let rx = 0;
+    let ry = 0;
     let rafId = 0;
+    let started = false;
 
-    const onMove = (e) => {
-      mx = e.clientX;
-      my = e.clientY;
-    };
-
-    const onOver = (e) => {
-      if (e.target.closest('a, button, label, input, select, [role="button"], .cursor-target')) {
-        document.body.classList.add('k-hover');
-      }
-    };
-
-    const onOut = (e) => {
-      if (e.target.closest('a, button, label, input, select, [role="button"], .cursor-target')) {
-        document.body.classList.remove('k-hover');
-      }
+    const place = (el, x, y) => {
+      el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
     };
 
     const tick = () => {
-      if (dotRef.current && ringRef.current) {
-        dotRef.current.style.left = `${mx}px`;
-        dotRef.current.style.top = `${my}px`;
-        rx += (mx - rx) * 0.16;
-        ry += (my - ry) * 0.16;
-        ringRef.current.style.left = `${rx}px`;
-        ringRef.current.style.top = `${ry}px`;
+      rx += (mx - rx) * 0.16;
+      ry += (my - ry) * 0.16;
+      place(dot, mx, my);
+      place(ring, rx, ry);
+      // Stop the loop once the ring has caught up; restart on the next mouse move.
+      if (Math.abs(mx - rx) < 0.1 && Math.abs(my - ry) < 0.1) {
+        rafId = 0;
+        return;
       }
       rafId = requestAnimationFrame(tick);
     };
 
+    const onMove = (e) => {
+      mx = e.clientX;
+      my = e.clientY;
+      if (!started) {
+        started = true;
+        rx = mx;
+        ry = my;
+        document.body.classList.add('has-kinetic-cursor', 'k-visible');
+      }
+      if (!rafId) rafId = requestAnimationFrame(tick);
+    };
+
+    // One handler decides hover state from the element under the pointer, so it cannot
+    // get stuck when a hovered node is removed from the DOM (e.g. a review row).
+    const syncHover = (e) => {
+      const el = e.target instanceof Element ? e.target : null;
+      document.body.classList.toggle('k-hover', Boolean(el && el.closest(TARGETS)));
+    };
+    const clearHover = () => document.body.classList.remove('k-hover');
+
     window.addEventListener('mousemove', onMove, { passive: true });
-    document.addEventListener('mouseover', onOver, { passive: true });
-    document.addEventListener('mouseout', onOut, { passive: true });
-    rafId = requestAnimationFrame(tick);
+    document.addEventListener('mouseover', syncHover, { passive: true });
+    document.addEventListener('pointerdown', clearHover, { passive: true });
+    window.addEventListener('scroll', clearHover, { passive: true });
+    document.documentElement.addEventListener('mouseleave', clearHover);
 
     return () => {
-      document.body.classList.remove('has-kinetic-cursor', 'k-hover');
+      document.body.classList.remove('has-kinetic-cursor', 'k-hover', 'k-visible');
       window.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseover', onOver);
-      document.removeEventListener('mouseout', onOut);
+      document.removeEventListener('mouseover', syncHover);
+      document.removeEventListener('pointerdown', clearHover);
+      window.removeEventListener('scroll', clearHover);
+      document.documentElement.removeEventListener('mouseleave', clearHover);
       cancelAnimationFrame(rafId);
     };
   }, []);

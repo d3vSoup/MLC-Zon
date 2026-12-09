@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -24,7 +24,7 @@ const TYPEWRITER_PHRASES = [
   { text: 'சரியான இணைப்பு.', lang: 'TA · தமிழ்' },
   { text: 'ఖచ్చితమైన లింక్.', lang: 'TE · తెలుగు' },
   { text: 'ನಿಖರ ಜೋಡಣೆ.', lang: 'KN · ಕನ್ನಡ' },
-  { text: 'સચોਟ જોડાણ.', lang: 'GU · ગુજરાતી' },
+  { text: 'સચોટ જોડાણ.', lang: 'GU · ગુજરાતી' },
   { text: 'കൃത്യമായ ലിങ്ക്.', lang: 'ML · മലയാളം' },
   { text: 'ਸਹੀ ਜੋੜ।', lang: 'PA · ਗੁਰਮੁਖੀ' },
 ];
@@ -40,20 +40,19 @@ function splitGraphemes(str) {
 const EQ_TERMS = [
   'Indic Transliteration',
   'Dual-Channel Blocking',
-  'LightGBM + XLM-R',
-  'Bayesian F0.5',
+  'Calibrated LightGBM',
+  'Precision-First Decisions',
 ];
 
 const MARQUEE_ITEMS = [
   'INDIC TRANSLITERATION',
   'PHONETIC SKELETON HASHING',
-  'TF-IDF INVERTED INDICES',
-  '42 HYBRID SIMILARITY FEATURES',
-  'XLM-ROBERTA CROSS-ENCODER',
-  'LIGHTGBM CALIBRATION',
-  'BAYESIAN EXPECTED-F0.5',
-  'ZERO-SHOT FRANCE TRANSFER',
-  'TWIN-WORLD DECOY DEFENSE',
+  'DUAL-CHANNEL TF-IDF BLOCKING',
+  '20 HYBRID SIMILARITY FEATURES',
+  'CALIBRATED LIGHTGBM SCORING',
+  'PRECISION-WEIGHTED THRESHOLDS',
+  'INDIA · US · FRANCE DEMOS',
+  'SAME-CITY DECOY REJECTION',
 ];
 
 const DEMO_PRESETS = [
@@ -165,26 +164,9 @@ function CsvUploadPanel({ id, label, sideLabel, file, meta, onFileSelected, onCl
   );
 }
 
-function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
-  const [scrollProgress, setScrollProgress] = useState(0);
-  const [eqIdx, setEqIdx] = useState(0);
+function HeroTypewriter() {
   const [twText, setTwText] = useState(TYPEWRITER_PHRASES[0].text);
   const [twLang, setTwLang] = useState(TYPEWRITER_PHRASES[0].lang);
-
-  useEffect(() => {
-    const onScroll = () => {
-      const s = document.documentElement.scrollTop;
-      const h = document.documentElement.scrollHeight - window.innerHeight;
-      setScrollProgress(h > 0 ? s / h : 0);
-    };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
-
-  useEffect(() => {
-    const id = setInterval(() => setEqIdx((i) => (i + 1) % 4), 1500);
-    return () => clearInterval(id);
-  }, []);
 
   useEffect(() => {
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -226,12 +208,92 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
   }, []);
 
   return (
+    <span className="mt-1 flex flex-wrap items-baseline gap-4">
+      <span className="min-h-[1.12em] whitespace-nowrap text-[clamp(2.2rem,5.4vw,5.4rem)] text-[var(--hot)]">
+        {twText || '\u00A0'}
+      </span>
+      <span className="border-2 border-[var(--ink)] bg-[var(--surface)] px-2.5 py-1 font-mono text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--ink)] align-middle">
+        {twLang}
+      </span>
+    </span>
+  );
+}
+
+function EquationBar() {
+  const [eqIdx, setEqIdx] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setEqIdx((i) => (i + 1) % EQ_TERMS.length), 1500);
+    return () => clearInterval(id);
+  }, []);
+  return (
+    <div className="border-y-2 border-[var(--ink)] bg-[var(--surface)]">
+      <div className="mx-auto flex h-13 max-w-[1400px] items-center overflow-x-auto px-4 sm:px-6">
+        <span className="mr-4 shrink-0 border-r-2 border-[var(--line-soft)] pr-4 font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--hot)]">
+          EntityRes Score
+        </span>
+        <span className="px-2 font-mono text-xs text-[var(--faint)]">=</span>
+        {EQ_TERMS.map((term, i) => (
+          <div key={term} className="flex h-full shrink-0 items-center">
+            <span
+              className={`flex h-full items-center border-r-2 border-[var(--line-soft)] px-4 font-mono text-[11px] uppercase tracking-[0.1em] transition-colors duration-300 ${
+                eqIdx === i
+                  ? 'bg-[var(--sunk)] font-bold text-[var(--ink)]'
+                  : 'font-medium text-[var(--muted)]'
+              }`}
+            >
+              {term}
+            </span>
+            {i < EQ_TERMS.length - 1 && (
+              <span className="px-2 font-mono text-xs text-[var(--faint)]">+</span>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
+  const progressRef = useRef(null);
+  const [slow, setSlow] = useState(false);
+
+  useEffect(() => {
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const s = document.documentElement.scrollTop;
+      const h = document.documentElement.scrollHeight - window.innerHeight;
+      if (progressRef.current) progressRef.current.style.transform = `scaleX(${h > 0 ? s / h : 0})`;
+    };
+    // Write straight to the DOM (no React state) so scrolling never re-renders the landing page.
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(update);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      cancelAnimationFrame(raf);
+    };
+  }, []);
+
+  // Free-tier hosts sleep; tell the visitor why the first click is slow.
+  useEffect(() => {
+    if (!busyPreset) {
+      setSlow(false);
+      return undefined;
+    }
+    const t = setTimeout(() => setSlow(true), 5000);
+    return () => clearTimeout(t);
+  }, [busyPreset]);
+
+  return (
     <div className="relative z-10 min-h-screen text-[var(--ink)]">
       {/* Sticky Kinetic Nav */}
       <header className="sticky top-0 z-40 border-b-2 border-[var(--ink)] bg-[var(--paper)]/90 backdrop-blur-md">
         <div
-          className="absolute bottom-[-2px] left-0 h-[2px] w-full origin-left bg-[var(--hot)] transition-transform duration-75"
-          style={{ transform: `scaleX(${scrollProgress})` }}
+          ref={progressRef}
+          className="absolute bottom-[-2px] left-0 h-[2px] w-full origin-left bg-[var(--hot)]"
+          style={{ transform: 'scaleX(0)' }}
         />
         <div className="mx-auto flex h-14 max-w-[1400px] items-center justify-between px-4 sm:px-6">
           <a
@@ -267,28 +329,21 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
       </header>
 
       {/* Hero Section */}
-      <section id="top" className="mx-auto max-w-[1400px] px-4 pb-16 pt-14 sm:px-6 lg:pb-20 lg:pt-20">
+      <section id="top" className="scroll-mt-16 mx-auto max-w-[1400px] px-4 pb-16 pt-14 sm:px-6 lg:pb-20 lg:pt-20">
         <div className="mb-8 inline-flex items-center gap-2.5 border-2 border-[var(--ink)] bg-[var(--surface)] px-3.5 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--ink)]">
           <span className="h-2 w-2 bg-[#15803d]" />
-          Multilingual Record Linkage · Dual-Channel Blocking · Expected-F0.5
+          Multilingual Record Linkage · Dual-Channel Blocking · Precision-First
         </div>
 
         <h1 className="text-5xl font-bold leading-[0.98] tracking-[-0.04em] text-[var(--ink)] sm:text-7xl lg:text-[5.8rem]">
           <span className="block">Every business</span>
           <span className="block">record</span>
-          <span className="mt-1 flex flex-wrap items-baseline gap-4">
-            <span className="min-h-[1.12em] whitespace-nowrap text-[clamp(2.2rem,5.4vw,5.4rem)] text-[var(--hot)]">
-              {twText || '\u00A0'}
-            </span>
-            <span className="border-2 border-[var(--ink)] bg-[var(--surface)] px-2.5 py-1 font-mono text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--ink)] align-middle">
-              {twLang}
-            </span>
-          </span>
+          <HeroTypewriter />
         </h1>
 
         <div className="mt-12 grid grid-cols-1 items-end gap-10 lg:grid-cols-2 lg:gap-14">
           <p className="max-w-[48ch] text-base leading-relaxed text-[var(--muted)]">
-            EntityRes normalizes Indic and Latin scripts into phonetic skeletons, prunes billions of pairs via dual-channel TF-IDF blocking, scores 42 hybrid string and transformer signals, and decodes 1-to-1 links under precision-weighted Bayesian F0.5.
+            EntityRes normalizes Indic and Latin scripts into phonetic skeletons, prunes billions of pairs via dual-channel TF-IDF blocking, scores 20 string, address and house-number signals with a calibrated LightGBM model, and sorts every candidate into match, review or reject with precision-first thresholds.
           </p>
 
           <div className="flex flex-wrap items-center gap-4">
@@ -319,35 +374,17 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
               <Sparkles className="h-3.5 w-3.5 text-[var(--hot)]" />
               <span>Live Probe</span>
             </button>
+            {slow && (
+              <p role="status" className="basis-full font-mono text-[11px] text-[var(--amber)]">
+                Waking the server - the free tier can take ~30 s on the first request.
+              </p>
+            )}
           </div>
         </div>
       </section>
 
       {/* Kinetic Equation Bar */}
-      <div className="border-y-2 border-[var(--ink)] bg-[var(--surface)]">
-        <div className="mx-auto flex h-13 max-w-[1400px] items-center overflow-x-auto px-4 sm:px-6">
-          <span className="mr-4 shrink-0 border-r-2 border-[var(--line-soft)] pr-4 font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--hot)]">
-            EntityRes Score
-          </span>
-          <span className="px-2 font-mono text-xs text-[var(--faint)]">=</span>
-          {EQ_TERMS.map((term, i) => (
-            <div key={term} className="flex h-full shrink-0 items-center">
-              <span
-                className={`flex h-full items-center border-r-2 border-[var(--line-soft)] px-4 font-mono text-[11px] uppercase tracking-[0.1em] transition-colors duration-300 ${
-                  eqIdx === i
-                    ? 'bg-[var(--sunk)] font-bold text-[var(--ink)]'
-                    : 'font-medium text-[var(--muted)]'
-                }`}
-              >
-                {term}
-              </span>
-              {i < EQ_TERMS.length - 1 && (
-                <span className="px-2 font-mono text-xs text-[var(--faint)]">+</span>
-              )}
-            </div>
-          ))}
-        </div>
-      </div>
+      <EquationBar />
 
       {/* Hot Marquee Strip */}
       <div className="marquee-wrap overflow-hidden border-b-2 border-[var(--ink)] bg-[var(--hot)] py-3">
@@ -365,7 +402,7 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
       </div>
 
       {/* How It Works (4-Column Bordered Steps Grid) */}
-      <section id="how" className="border-b-2 border-[var(--ink)] px-4 py-20 sm:px-6">
+      <section id="how" className="scroll-mt-16 border-b-2 border-[var(--ink)] px-4 py-20 sm:px-6">
         <div className="mx-auto max-w-[1400px]">
           <div className="mb-12 flex items-center gap-4 font-mono text-[11px] font-bold uppercase tracking-[0.13em] text-[var(--muted)]">
             <span>How it works</span>
@@ -382,17 +419,17 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
               [
                 '02',
                 'Dual-Channel Blocking',
-                'Combines full-word n-gram TF-IDF (fw) and split half-name / half-address cosine indices (hh) within country, pruning >99.9% of useless comparisons.',
+                'Combines full-word n-gram TF-IDF (fw) and split half-name / half-address cosine indices (hh) within country, pruning the vast majority of useless comparisons.',
               ],
               [
                 '03',
-                'Hybrid Scoring & CE',
-                'Extracts 42 RapidFuzz, Monge-Elkan, house-number, and graph margin features, stacked with XLM-RoBERTa cross-encoder probabilities on hard pairs.',
+                'Hybrid Feature Scoring',
+                'Extracts 20 RapidFuzz, Jaro-Winkler, Monge-Elkan, phonetic-skeleton, address and house-number features and scores each candidate with a calibrated LightGBM model.',
               ],
               [
                 '04',
-                'Expected-F0.5 Decoding',
-                'Applies isotonic calibration and Bayesian Expected-F0.5 thresholding with twin-world decoy defense, weighting precision 4× higher than recall.',
+                'Precision-First Decisions',
+                'Applies Platt calibration and fixed thresholds (match at 78%, review at 35%) tuned to favour precision, and keeps the top rejected decoy per reference record so you can audit it.',
               ],
             ].map(([num, title, body], idx) => (
               <div
@@ -413,7 +450,7 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
       </section>
 
       {/* Split Proof / Benchmarks Section */}
-      <section id="proof" className="border-b-2 border-[var(--ink)] bg-[var(--surface)]">
+      <section id="proof" className="scroll-mt-16 border-b-2 border-[var(--ink)] bg-[var(--surface)]">
         <div className="mx-auto max-w-[1400px] divide-y-2 divide-[var(--line-soft)]">
           {/* Proof Row 1 */}
           <div className="grid grid-cols-1 lg:grid-cols-2">
@@ -422,10 +459,10 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
                 Precision-First Metric
               </div>
               <h2 className="mb-4 text-3xl font-bold tracking-[-0.025em] text-[var(--ink)]">
-                Zero false merges across noisy corporate registries.
+                Built to avoid false merges in noisy corporate registries.
               </h2>
               <p className="max-w-[44ch] text-sm leading-relaxed text-[var(--muted)]">
-                In master data management, merging two separate companies causes catastrophic data corruption. EntityRes optimizes Macro F0.5—weighting precision 4× higher than recall—via isotonic calibration and Bayesian decision decoding.
+                In master data management, merging two separate companies causes catastrophic data corruption. The research pipeline optimizes Macro F0.5—weighting precision 4× higher than recall—with isotonic calibration and Bayesian decoding; this demo app uses a Platt-calibrated LightGBM with fixed thresholds.
               </p>
             </div>
             <div className="group flex flex-col justify-center bg-[var(--paper)] p-10 lg:p-16">
@@ -433,7 +470,7 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
                 99.09%
               </div>
               <div className="mt-3 font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--muted)]">
-                Out-of-Fold Validation Macro F0.5 · 0.99093
+                Research pipeline · Out-of-Fold Macro F0.5 · 0.99093
               </div>
             </div>
           </div>
@@ -445,7 +482,7 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
                 98.25%
               </div>
               <div className="mt-3 font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--muted)]">
-                Blocking Pair Completeness · &gt;99.9% Search Space Pruned
+                Research pipeline · Blocking Pair Completeness · &gt;99.9% Pruned
               </div>
             </div>
             <div className="order-1 p-10 lg:order-2 lg:p-16">
@@ -456,7 +493,7 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
                 Billions of pairs collapsed to top-K candidates.
               </h2>
               <p className="max-w-[44ch] text-sm leading-relaxed text-[var(--muted)]">
-                Comparing 2.2M reference records against 10.3M noisy entries naively requires 22 trillion comparisons. Our dual-channel sparse TF-IDF inverted index retains 98.25% of true matches while reducing candidates by over 99.99%.
+                In the research pipeline, comparing 2.2M reference records against 10.3M noisy entries naively requires 22 trillion comparisons. Dual-channel sparse TF-IDF blocking retains 98.25% of true matches while cutting candidates by over 99.9%.
               </p>
             </div>
           </div>
@@ -471,7 +508,7 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
                 Cross-border accuracy on completely unseen countries.
               </h2>
               <p className="max-w-[44ch] text-sm leading-relaxed text-[var(--muted)]">
-                Trained solely on India and US records, EntityRes generalizes zero-shot to French registries (SARL, EURL, BD., CEDEX, accented tokens) using multilingual XLM-RoBERTa encoders and unsupervised odds recalibration.
+                In the research pipeline, models trained solely on India and US records generalize zero-shot to French registries (SARL, EURL, BD., CEDEX, accented tokens) using multilingual XLM-RoBERTa encoders and unsupervised odds recalibration.
               </p>
             </div>
             <div className="group flex flex-col justify-center bg-[var(--paper)] p-10 lg:p-16">
@@ -479,7 +516,7 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
                 98.68%
               </div>
               <div className="mt-3 font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--muted)]">
-                Held-Out Benchmark Score · Includes Unseen France
+                Research pipeline · Held-Out Score · Includes Unseen France
               </div>
             </div>
           </div>
@@ -489,7 +526,7 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
       {/* Dark Case Study Section (Attest signature #0a0a0a block) */}
       <section
         id="case-study"
-        className="relative overflow-hidden border-b-2 border-[var(--ink)] bg-[var(--ink)] px-4 py-24 text-[var(--paper)] sm:px-6"
+        className="scroll-mt-16 relative overflow-hidden border-b-2 border-[var(--ink)] bg-[var(--ink)] px-4 py-24 text-[var(--paper)] sm:px-6"
         style={{
           backgroundImage: 'radial-gradient(circle, rgba(241,241,238,0.08) 1px, transparent 1px)',
           backgroundSize: '28px 28px',
@@ -498,13 +535,13 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
         <div className="mx-auto grid max-w-[1400px] grid-cols-1 gap-14 lg:grid-cols-2 lg:items-start">
           <div>
             <div className="mb-6 font-mono text-[11px] font-bold uppercase tracking-[0.13em] text-[var(--hot)]">
-              Live Case Walkthrough — Cross-Script India Entity
+              Case Walkthrough — Cross-Script India Entity
             </div>
             <blockquote className="text-2xl font-semibold leading-snug tracking-[-0.02em] text-[var(--paper)] sm:text-3xl">
               &ldquo;Al Blue Consultancy Limited in New Delhi vs. अल ब्लू कंसल्टेंसी लिमिटेड — transliterated from Devanagari into Latin phonetics, skeleton-hashed, and matched by LightGBM while rejecting same-city Second Floor non-matches.&rdquo;
             </blockquote>
             <div className="mt-8 font-mono text-[11px] uppercase tracking-[0.1em] text-[var(--faint)]">
-              Indic Brahmic Transliteration · House-Number Verification · Twin-World Defense
+              Indic Brahmic Transliteration · House-Number Verification · Decoy Rejection
             </div>
           </div>
 
@@ -512,19 +549,19 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
             <div className="border-2 border-white/15 bg-white/5 p-7 transition-colors hover:border-white/35 hover:bg-white/10">
               <div className="text-3xl font-bold text-[var(--paper)] tabular-nums">153.46M</div>
               <div className="mt-2 text-xs text-white/60">
-                Candidate pairs scored across 5-fold cross-validation in 10.4 GB peak memory
+                Research pipeline: candidate pairs scored across 5-fold cross-validation in 10.4 GB peak memory
               </div>
             </div>
             <div className="border-2 border-white/15 bg-white/5 p-7 transition-colors hover:border-white/35 hover:bg-white/10">
               <div className="text-3xl font-bold text-[var(--paper)] tabular-nums">4&times; Precision Weight</div>
               <div className="mt-2 text-xs text-white/60">
-                Expected-F0.5 Bayes optimal decoding rejects ambiguous twin-world branches
+                F0.5 tuning weights precision four times as heavily as recall when choosing decisions
               </div>
             </div>
             <div className="border-2 border-white/15 bg-white/5 p-7 transition-colors hover:border-white/35 hover:bg-white/10">
-              <div className="text-3xl font-bold text-[var(--paper)] tabular-nums">3 Scripts · 0 APIs</div>
+              <div className="text-3xl font-bold text-[var(--paper)] tabular-nums">3 Scripts · 0 LLMs</div>
               <div className="mt-2 text-xs text-white/60">
-                Runs 100% locally across India, US, and France with zero external LLM dependency
+                Handles India, US, and France records with no external LLM or third-party API calls
               </div>
             </div>
           </div>
@@ -539,7 +576,7 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
             <span className="text-[var(--hot)]">Inspect every decision.</span>
           </h2>
           <p className="mx-auto mt-5 max-w-[42ch] text-sm leading-relaxed text-[var(--muted)]">
-            Launch an end-to-end run on real India, US, or France records—or type custom messy names in Live Probe.
+            Launch an end-to-end run on benchmark India, US, or France records—or type custom messy names in Live Probe.
           </p>
           <div className="mt-9 flex flex-wrap items-center justify-center gap-4">
             <button
@@ -586,7 +623,8 @@ function App() {
   const [loadingPreset, setLoadingPreset] = useState(null);
   const [uploadError, setUploadError] = useState(null);
 
-  const setView = (name, params = {}) => {
+  // Stable identity: child effects (e.g. job polling) list setView as a dependency.
+  const setView = useCallback((name, params = {}) => {
     if (params.jobId) {
       setLastJobId(params.jobId);
       setJobCompleted(name === 'results');
@@ -595,7 +633,7 @@ function App() {
     }
     setViewState({ name, params });
     window.scrollTo({ top: 0, behavior: 'instant' });
-  };
+  }, []);
 
   const resetWorkspace = () => {
     setFileA(null);

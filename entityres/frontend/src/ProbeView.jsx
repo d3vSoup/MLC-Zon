@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Sparkles } from 'lucide-react';
 import TopBar from './components/TopBar';
 
@@ -71,12 +71,32 @@ export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, on
   const [activePreset, setActivePreset] = useState('indic_bn');
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [stale, setStale] = useState(false);
+  const abortRef = useRef(null);
+
+  // Any edit makes the displayed verdict out of date.
+  const editA = (patch) => {
+    setRecA((r) => ({ ...r, ...patch }));
+    setStale(true);
+    setActivePreset(null);
+  };
+  const editB = (patch) => {
+    setRecB((r) => ({ ...r, ...patch }));
+    setStale(true);
+    setActivePreset(null);
+  };
 
   const scorePair = async (a = recA, b = recB) => {
+    abortRef.current?.abort(); // drop any in-flight request so answers cannot arrive out of order
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setLoading(true);
+    setError(null);
     try {
       const res = await fetch('/api/resolve-pair', {
         method: 'POST',
+        signal: ctrl.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name_a: a.name,
@@ -87,22 +107,30 @@ export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, on
           country_b: b.country,
         }),
       });
-      if (res.ok) {
-        setResult(await res.json());
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        const detail = Array.isArray(err.detail) ? 'Invalid input (check field lengths).' : err.detail;
+        throw new Error(detail || `Scoring failed (${res.status}).`);
       }
+      setResult(await res.json());
+      setStale(false);
     } catch (err) {
+      if (err.name === 'AbortError') return;
       console.error(err);
+      setError(err.message || 'Network error - could not reach the scoring API.');
     } finally {
-      setLoading(false);
+      if (abortRef.current === ctrl) setLoading(false);
     }
   };
 
   useEffect(() => {
     scorePair(PROBE_EXAMPLES[0].a, PROBE_EXAMPLES[0].b);
+    return () => abortRef.current?.abort();
   }, []);
 
   const loadPreset = (ex) => {
     setActivePreset(ex.id);
+    setStale(false);
     setRecA(ex.a);
     setRecB(ex.b);
     scorePair(ex.a, ex.b);
@@ -116,9 +144,7 @@ export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, on
       ? 'border-[var(--amber-bd)] bg-[var(--amber-bg)] text-[var(--amber)]'
       : 'border-[var(--red-bd)] bg-[var(--red-bg)] text-[var(--red)]';
 
-  const featureList = result
-    ? Object.entries(result.features).filter(([, v]) => v !== null && v !== undefined)
-    : [];
+  const featureList = result ? Object.entries(result.features) : [];
 
   return (
     <div className="relative z-10 min-h-screen text-[var(--ink)]">
@@ -199,7 +225,7 @@ export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, on
                   <select
                     aria-label="Reference country"
                     value={recA.country}
-                    onChange={(e) => setRecA({ ...recA, country: e.target.value })}
+                    onChange={(e) => editA({ country: e.target.value })}
                     className="border border-[var(--ink)] bg-[var(--surface)] px-2 py-1 font-mono text-[11px] text-[var(--ink)]"
                   >
                     <option value="India">India</option>
@@ -216,7 +242,7 @@ export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, on
                       id="probe-name-a"
                       type="text"
                       value={recA.name}
-                      onChange={(e) => setRecA({ ...recA, name: e.target.value })}
+                      onChange={(e) => editA({ name: e.target.value })}
                       className="w-full border-2 border-[var(--line-soft)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--ink)] focus:border-[var(--hot)] focus:outline-none"
                     />
                   </div>
@@ -228,7 +254,7 @@ export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, on
                       id="probe-addr-a"
                       type="text"
                       value={recA.address}
-                      onChange={(e) => setRecA({ ...recA, address: e.target.value })}
+                      onChange={(e) => editA({ address: e.target.value })}
                       className="w-full border-2 border-[var(--line-soft)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--ink)] focus:border-[var(--hot)] focus:outline-none"
                     />
                   </div>
@@ -244,7 +270,7 @@ export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, on
                   <select
                     aria-label="Candidate country"
                     value={recB.country}
-                    onChange={(e) => setRecB({ ...recB, country: e.target.value })}
+                    onChange={(e) => editB({ country: e.target.value })}
                     className="border border-[var(--ink)] bg-[var(--surface)] px-2 py-1 font-mono text-[11px] text-[var(--ink)]"
                   >
                     <option value="India">India</option>
@@ -261,7 +287,7 @@ export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, on
                       id="probe-name-b"
                       type="text"
                       value={recB.name}
-                      onChange={(e) => setRecB({ ...recB, name: e.target.value })}
+                      onChange={(e) => editB({ name: e.target.value })}
                       className="w-full border-2 border-[var(--line-soft)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--ink)] focus:border-[var(--hot)] focus:outline-none"
                     />
                   </div>
@@ -273,7 +299,7 @@ export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, on
                       id="probe-addr-b"
                       type="text"
                       value={recB.address}
-                      onChange={(e) => setRecB({ ...recB, address: e.target.value })}
+                      onChange={(e) => editB({ address: e.target.value })}
                       className="w-full border-2 border-[var(--line-soft)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--ink)] focus:border-[var(--hot)] focus:outline-none"
                     />
                   </div>
@@ -289,6 +315,11 @@ export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, on
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>{loading ? 'Scoring Pair...' : 'Resolve & Score Pair →'}</span>
               </button>
+              {error && (
+                <div role="alert" className="border-2 border-[var(--red)] bg-[var(--red-bg)] px-3 py-2 font-mono text-xs text-[var(--red)]">
+                  {error}
+                </div>
+              )}
             </div>
           </div>
 
@@ -306,7 +337,17 @@ export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, on
             </div>
 
             {result ? (
-              <div className="space-y-5 p-5">
+              <div className={`space-y-5 p-5 transition-opacity ${stale ? 'opacity-50' : ''}`}>
+                {stale && (
+                  <div className="border-2 border-[var(--amber-bd)] bg-[var(--amber-bg)] px-3 py-2 font-mono text-[11px] font-bold uppercase text-[var(--amber)]">
+                    Inputs changed - press "Resolve &amp; Score Pair" to refresh this verdict.
+                  </div>
+                )}
+                {(result.warnings || []).map((w) => (
+                  <div key={w} className="border-2 border-[var(--amber-bd)] bg-[var(--amber-bg)] px-3 py-2 font-mono text-[11px] text-[var(--amber)]">
+                    {w}
+                  </div>
+                ))}
                 {/* 2-Cell Decision Grid */}
                 <div className="grid grid-cols-2 border-2 border-[var(--ink)] bg-[var(--paper)]">
                   <div className="border-r-2 border-[var(--ink)] p-4">
@@ -360,9 +401,11 @@ export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, on
                   </div>
                   <div className="space-y-2 border-2 border-[var(--line-soft)] bg-[var(--paper)] p-3.5">
                     {featureList.map(([k, val]) => {
-                      const pct = Math.min(100, Math.max(0, Number(val) * 100));
-                      const barColor =
-                        pct >= 78 ? '#15803d' : pct >= 45 ? '#b45309' : '#ff3b1f';
+                      const isNull = val === null || val === undefined;
+                      const pct = isNull ? 0 : Math.min(100, Math.max(0, Number(val) * 100));
+                      const barColor = isNull
+                        ? 'var(--faint)'
+                        : pct >= 78 ? '#15803d' : pct >= 45 ? '#b45309' : '#ff3b1f';
                       return (
                         <div key={k} className="flex items-center gap-2.5">
                           <div className="w-24 shrink-0 truncate text-right font-mono text-[10px] text-[var(--muted)]">
@@ -375,7 +418,7 @@ export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, on
                             />
                           </div>
                           <div className="w-11 shrink-0 text-right font-mono text-[11px] font-medium text-[var(--ink)] tabular-nums">
-                            {Number(val).toFixed(2)}
+                            {isNull ? 'N/A' : Number(val).toFixed(2)}
                           </div>
                         </div>
                       );

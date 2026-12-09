@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { RotateCcw, Sparkles } from 'lucide-react';
 
 const STEPS = [
@@ -24,7 +25,34 @@ export default function TopBar({
     return false;
   };
 
+  // Real health check instead of a decorative "online" badge.
+  const [api, setApi] = useState('checking');
+  useEffect(() => {
+    let alive = true;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 45000);
+    fetch('/api/health', { cache: 'no-store', signal: ctrl.signal })
+      .then((r) => alive && setApi(r.ok ? 'up' : 'down'))
+      .catch(() => alive && setApi('down'))
+      .finally(() => clearTimeout(timer));
+    return () => {
+      alive = false;
+      ctrl.abort();
+      clearTimeout(timer);
+    };
+  }, []);
+  const apiStyle =
+    api === 'up'
+      ? 'border-[var(--green-bd)] bg-[var(--green-bg)] text-[var(--green)]'
+      : api === 'down'
+      ? 'border-[var(--red-bd)] bg-[var(--red-bg)] text-[var(--red)]'
+      : 'border-[var(--line-soft)] bg-[var(--paper)] text-[var(--muted)]';
+  const apiDot = api === 'up' ? 'bg-[#22C55E]' : api === 'down' ? 'bg-[#EF4444]' : 'bg-[var(--faint)]';
+  const apiLabel =
+    api === 'up' ? 'Model API online' : api === 'down' ? 'Model API offline' : 'Waking model API...';
+
   return (
+    <>
     <header className="sticky top-0 z-40 h-14 border-b-2 border-[var(--ink)] bg-[var(--surface)]/95 backdrop-blur-md">
       <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between px-4 sm:px-6">
         <div className="flex items-center gap-4">
@@ -71,9 +99,12 @@ export default function TopBar({
               JOB:{jobId.slice(0, 8)}
             </span>
           )}
-          <span className="hidden items-center gap-1.5 border border-[var(--green-bd)] bg-[var(--green-bg)] px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--green)] lg:inline-flex">
-            <span className="h-1.5 w-1.5 bg-[#22C55E]" />
-            LGBM + XLM-R · F0.5
+          <span
+            role="status"
+            className={`hidden items-center gap-1.5 border px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.08em] lg:inline-flex ${apiStyle}`}
+          >
+            <span className={`h-1.5 w-1.5 ${apiDot}`} />
+            {apiLabel}
           </span>
           <button
             type="button"
@@ -100,5 +131,31 @@ export default function TopBar({
         </div>
       </div>
     </header>
+    {/* Step navigation for narrow screens (the header copy is hidden below sm) */}
+    <nav aria-label="Pipeline Steps (compact)" className="relative z-30 flex border-b-2 border-[var(--ink)] bg-[var(--surface)] sm:hidden">
+      {STEPS.map((step) => {
+        const active = step.id === currentView;
+        const enabled = isEnabled(step.id);
+        return (
+          <button
+            key={step.id}
+            type="button"
+            disabled={!enabled}
+            aria-current={active ? 'step' : undefined}
+            onClick={() => enabled && onNavigate(step.id)}
+            className={`flex-1 border-b-2 py-2 font-mono text-[10px] font-bold uppercase tracking-[0.08em] ${
+              active
+                ? 'border-[var(--hot)] bg-[var(--hot-bg)] text-[var(--hot)]'
+                : enabled
+                ? 'border-transparent text-[var(--ink)]'
+                : 'border-transparent text-[var(--faint)]/60'
+            }`}
+          >
+            {step.num} {step.label}
+          </button>
+        );
+      })}
+    </nav>
+    </>
   );
 }

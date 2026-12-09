@@ -6,8 +6,16 @@
     <title>EntityRes — Multilingual Business Entity Resolution</title>
     <meta
       name="description"
-      content="Every business record, normalized, blocked, scored with calibrated ML, and resolved with precision-weighted Bayesian F0.5."
+      content="Every business record, normalized, blocked, scored with calibrated ML, and resolved with precision-weighted decisions."
     />
+    <meta name="theme-color" content="#f1f1ee" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="EntityRes — Multilingual Business Entity Resolution" />
+    <meta
+      property="og:description"
+      content="Match noisy business records across Indic and Latin scripts with transliteration, blocking and a calibrated LightGBM scorer."
+    />
+    <meta name="twitter:card" content="summary" />
     <link
       rel="icon"
       type="image/svg+xml"
@@ -19,8 +27,16 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <!-- Indic script fallbacks for the hero typewriter; non-blocking so they never delay first paint -->
+    <link
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@700&family=Noto+Sans+Bengali:wght@700&family=Noto+Sans+Tamil:wght@700&family=Noto+Sans+Telugu:wght@700&family=Noto+Sans+Kannada:wght@700&family=Noto+Sans+Gujarati:wght@700&family=Noto+Sans+Malayalam:wght@700&family=Noto+Sans+Gurmukhi:wght@700&display=swap"
+    />
   </head>
   <body>
+    <noscript>EntityRes needs JavaScript enabled to run the workbench.</noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

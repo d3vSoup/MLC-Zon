@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart2,
   Check,
@@ -86,9 +86,9 @@ function PairInspector({ pair, onReviewAction }) {
           <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--muted)] tabular-nums">
             <span className="font-bold text-[var(--ink)]">p = {(pair.probability * 100).toFixed(1)}%</span>
             <StatusBadge decision={pair.decision} />
-            {pair.human_reviewed && pair.model_probability != null && (
+            {pair.human_reviewed && (
               <span className="border border-[var(--line-soft)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] text-[var(--muted)]">
-                HUMAN · ML was {(pair.model_probability * 100).toFixed(1)}%
+                HUMAN VERDICT · model score {((pair.model_probability ?? pair.probability) * 100).toFixed(1)}%
               </span>
             )}
           </div>
@@ -247,10 +247,16 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState(null);
 
+  const toastTimer = useRef(null);
+  const reviewing = useRef(false);
+
   const showToast = useCallback((msg, isError = false) => {
     setToast({ msg, isError });
-    setTimeout(() => setToast(null), 2600);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2600);
   }, []);
+
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
 
   const loadData = useCallback(async (silent = false) => {
     if (!jobId) return;
@@ -314,12 +320,32 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
     if (tab !== 'REVIEW') setReviewMode('table');
   };
 
-  const handleExport = (type = 'all') => {
-    window.location.href = `/api/jobs/${jobId}/export?type=${type}`;
+  const handleExport = async (type = 'all') => {
+    try {
+      const res = await fetch(`/api/jobs/${jobId}/export?type=${type}`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.detail || `Export failed (${res.status}).`, true);
+        return;
+      }
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `entityres_${type}_${String(jobId).slice(0, 8)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error(err);
+      showToast('Network error exporting CSV.', true);
+    }
   };
 
   const handleReviewAction = useCallback(
     async (pairId, label) => {
+      if (reviewing.current) return; // ignore double presses while a review is in flight
+      reviewing.current = true;
       try {
         const res = await fetch(`/api/jobs/${jobId}/reviews?pair_id=${encodeURIComponent(pairId)}`, {
           method: 'POST',
@@ -343,9 +369,8 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
               ? {
                   ...r,
                   model_probability: r.model_probability ?? r.probability,
-                  probability: data.probability ?? (label === 'MATCH' ? 1.0 : 0.0),
                   decision: label,
-                  human_reviewed: true,
+                  human_reviewed: data.human_reviewed ?? label !== 'REVIEW',
                 }
               : r
           );
@@ -353,11 +378,13 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
         if (activeTab === 'REVIEW') {
           setTotalCount((c) => Math.max(0, c - 1));
         }
-        showToast(`Pair marked ${label} (${((data.probability ?? (label === 'MATCH' ? 1.0 : 0.0)) * 100).toFixed(0)}%)`);
+        showToast(`Pair marked ${label}`);
         await loadData(true);
       } catch (err) {
         console.error(err);
         showToast('Network error updating pair.', true);
+      } finally {
+        reviewing.current = false;
       }
     },
     [jobId, activeTab, loadData, showToast]
@@ -368,7 +395,10 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
     if (activeTab !== 'REVIEW' || reviewMode !== 'focus' || !activeFocusPair) return;
 
     const onKeyDown = (e) => {
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      // Never hijack browser shortcuts (Ctrl/Cmd+R reload, Ctrl/Cmd+A select all, ...) or key repeats.
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      const tag = e.target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target.isContentEditable) return;
       const key = e.key.toLowerCase();
       if (key === 'a') {
         e.preventDefault();
@@ -389,6 +419,15 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeTab, reviewMode, activeFocusPair, filteredResults.length, handleReviewAction]);
 
+  // Keep the triage cursor in range after items are removed from the queue.
+  useEffect(() => {
+    if (focusIdx > 0 && focusIdx >= filteredResults.length) {
+      setFocusIdx(Math.max(0, filteredResults.length - 1));
+    }
+  }, [filteredResults.length, focusIdx]);
+
+  const tReview = analytics?.t_review ?? 0.35;
+  const tMatch = analytics?.t_match ?? 0.78;
   const histogram = analytics?.confidence_histogram || [];
   const maxBinCount = Math.max(1, ...histogram.map((b) => b.count));
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
@@ -409,6 +448,8 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
 
       {toast && (
         <div
+          role="status"
+          aria-live="polite"
           className={`fixed bottom-5 right-5 z-50 border-2 border-[var(--ink)] px-4 py-2 font-mono text-xs font-bold uppercase tracking-[0.08em] shadow-[var(--shadow-hard)] ${
             toast.isError ? 'bg-[var(--red)] text-white' : 'bg-[var(--ink)] text-[var(--paper)]'
           }`}
@@ -467,9 +508,12 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
         {/* 5-Tile KPI Strip */}
         <div className="mb-4 grid grid-cols-2 divide-y-2 divide-[var(--ink)] border-2 border-[var(--ink)] bg-[var(--surface)] shadow-[var(--shadow-hard)] lg:grid-cols-5 lg:divide-x-2 lg:divide-y-0">
           <div className="px-4 py-3.5">
-            <div className="font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--muted)]">Evaluated Pairs</div>
-            <div className="mt-1 font-mono text-2xl font-bold text-[var(--ink)] tabular-nums">
-              {analytics?.total_candidates?.toLocaleString() ?? '—'}
+            <div className="font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--muted)]">Pairs Scored</div>
+            <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
+              <span className="text-2xl font-bold text-[var(--ink)]">
+                {(analytics?.total_blocked ?? analytics?.total_candidates)?.toLocaleString() ?? '—'}
+              </span>
+              <span className="text-xs text-[var(--muted)]">{analytics?.total_candidates?.toLocaleString() ?? '—'} listed</span>
             </div>
           </div>
           <div className="px-4 py-3.5">
@@ -511,7 +555,7 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
           <div className="mb-4 border-2 border-[var(--ink)] bg-[var(--surface)] px-4 py-3 shadow-[var(--shadow-hard)]">
             <div className="mb-2 flex items-center justify-between font-mono text-[11px]">
               <span className="font-bold uppercase tracking-[0.08em] text-[var(--ink)]">
-                Probability Distribution · <span className="text-[var(--muted)]">T_review 35% · T_match 78%</span>
+                Probability Distribution · <span className="text-[var(--muted)]">T_review {Math.round(tReview * 100)}% · T_match {Math.round(tMatch * 100)}%</span>
               </span>
               <span className="text-[var(--muted)] tabular-nums">
                 {hoveredBin ? `${hoveredBin.bin}: ${hoveredBin.count.toLocaleString()} pairs` : 'Hover bin to inspect'}
@@ -519,9 +563,10 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
             </div>
             <div className="grid h-16 grid-cols-10 items-end gap-1.5">
               {histogram.map((b) => {
-                const heightPct = Math.max(10, Math.round((b.count / maxBinCount) * 100));
+                // Empty bins render as a hairline, not as a (misleading) 10% bar.
+                const heightStyle = b.count ? `${Math.max(4, Math.round((b.count / maxBinCount) * 100))}%` : '2px';
                 const color =
-                  b.min >= 0.78 ? 'bg-[#15803d]' : b.min >= 0.35 ? 'bg-[#b45309]' : 'bg-[#ff3b1f]';
+                  b.min >= tMatch - 1e-9 ? 'bg-[#15803d]' : b.min >= tReview - 1e-9 ? 'bg-[#b45309]' : 'bg-[#ff3b1f]';
                 return (
                   <div
                     key={b.bin}
@@ -531,7 +576,7 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
                   >
                     <div
                       className={`w-full ${color} opacity-80 transition-opacity duration-150 hover:opacity-100`}
-                      style={{ height: `${heightPct}%` }}
+                      style={{ height: heightStyle }}
                     />
                     <span className="font-mono text-[10px] text-[var(--muted)] tabular-nums">
                       {b.bin.replace('%', '')}
@@ -547,7 +592,7 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
         <div className="overflow-hidden border-2 border-[var(--ink)] bg-[var(--surface)] shadow-[var(--shadow-hard)]">
           {/* Filter Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-[var(--ink)] bg-[var(--paper)] px-4">
-            <div className="flex items-center gap-0">
+            <div className="flex items-center gap-0" role="tablist" aria-label="Decision filter">
               {[
                 { id: 'all', label: 'All Pairs' },
                 { id: 'MATCH', label: 'Matches' },
@@ -557,6 +602,8 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
                 <button
                   key={t.id}
                   type="button"
+                  role="tab"
+                  aria-selected={activeTab === t.id}
                   onClick={() => handleTabChange(t.id)}
                   className={`flex items-center gap-1.5 border-b-[3px] px-3.5 py-2.5 font-mono text-[11px] font-bold uppercase tracking-[0.08em] transition-colors ${
                     activeTab === t.id
@@ -607,7 +654,8 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter ID, name, address..."
+                  placeholder="Filter this page: ID, name..."
+                  title="Filters the rows on the current page only"
                   className="w-52 border-2 border-[var(--line-soft)] bg-[var(--surface)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--ink)] placeholder:text-[var(--faint)] focus:border-[var(--hot)] focus:outline-none"
                 />
               </div>
@@ -713,7 +761,15 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
                       return (
                         <tr
                           key={r.id}
+                          tabIndex={0}
+                          aria-selected={isSelected}
                           onClick={() => setSelectedPairId(r.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedPairId(r.id);
+                            }
+                          }}
                           className={`cursor-pointer transition-colors duration-150 ${
                             isSelected
                               ? 'bg-[var(--hot-bg)] shadow-[inset_4px_0_0_0_#ff3b1f]'

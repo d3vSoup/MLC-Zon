@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import csv
 import io
+import os
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Optional
@@ -18,31 +20,52 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from engine import compute_pair_features, norm_addr, norm_name, run_resolution_pipeline, score_pair
+from engine import (
+    T_MATCH,
+    T_REVIEW,
+    canon_country,
+    compute_pair_features,
+    norm_addr,
+    norm_name,
+    pair_block_score,
+    run_resolution_pipeline,
+    score_pair,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 PRESETS_DIR = BASE_DIR / "presets"
-UPLOAD_DIR = BASE_DIR / "uploads"
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", 20 * 1024 * 1024))
+MAX_ROWS = int(os.getenv("MAX_ROWS", 5000))
+STATE_TTL_S = int(os.getenv("STATE_TTL_S", 3600))
+ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
 
 DEMO_PRESETS = {
     "india_translit": {
         "folder": "01_india_translit",
-        "label": "India Multilingual & Indic Transliteration (100 × ~190)",
+        "label": "India Multilingual & Indic Transliteration ",
     },
     "us_registry": {
         "folder": "02_us_registry",
-        "label": "US Business Registry & Abbreviations (100 × ~190)",
+        "label": "US Business Registry & Abbreviations ",
     },
     "france_zero_shot": {
         "folder": "03_france_zero_shot",
-        "label": "France Zero-Shot Unseen Country (100 × ~190)",
+        "label": "France Zero-Shot Unseen Country ",
     },
 }
 
-# In-memory store (zero external DB friction for mini-project demo)
+# In-memory store (zero external DB friction for mini-project demo).
+# Entries expire after STATE_TTL_S so a public instance cannot grow without bound.
 DATASETS: dict[str, dict[str, Any]] = {}
 JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _evict_expired() -> None:
+    cutoff = time.time() - STATE_TTL_S
+    for store in (DATASETS, JOBS):
+        for key in [k for k, v in store.items() if v.get("created_at", 0) < cutoff]:
+            store.pop(key, None)
 
 
 # ---------------------------------------------------------------------------
@@ -93,19 +116,22 @@ class ReviewUpdate(BaseModel):
 
 
 class PairTestRequest(BaseModel):
-    name_a: str
-    address_a: str
-    country_a: str = "India"
-    name_b: str
-    address_b: str
-    country_b: str = "India"
+    name_a: str = Field(max_length=300)
+    address_a: str = Field(max_length=600)
+    country_a: str = Field(default="India", max_length=60)
+    name_b: str = Field(max_length=300)
+    address_b: str = Field(max_length=600)
+    country_b: str = Field(default="India", max_length=60)
 
 
 # ---------------------------------------------------------------------------
 # CSV / TSV Ingestion Helpers
 # ---------------------------------------------------------------------------
 def _read_tabular_bytes(filename: str, content: bytes) -> pd.DataFrame:
-    text = content.decode("utf-8", errors="replace")
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = content.decode("latin-1")  # never fails; keeps accented characters intact
     sample = text[:4096]
     sep = "\t" if filename.lower().endswith(".tsv") else ","
     try:
@@ -116,6 +142,8 @@ def _read_tabular_bytes(filename: str, content: bytes) -> pd.DataFrame:
     df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=False)
     if df.empty or len(df.columns) == 0:
         raise ValueError("Uploaded file contains no rows or columns.")
+    if len(df) > MAX_ROWS:
+        raise ValueError(f"File has {len(df):,} rows; this hosted demo accepts at most {MAX_ROWS:,}.")
     return df
 
 
@@ -131,9 +159,11 @@ def _profile_df(df: pd.DataFrame) -> DatasetProfile:
 
 
 def _ingest_df(filename: str, content: bytes, df: pd.DataFrame) -> dict[str, Any]:
+    _evict_expired()
     ds_id = str(uuid.uuid4())
     profile = _profile_df(df)
     record = {
+        "created_at": time.time(),
         "id": ds_id,
         "filename": filename,
         "size_bytes": len(content),
@@ -142,7 +172,7 @@ def _ingest_df(filename: str, content: bytes, df: pd.DataFrame) -> dict[str, Any
         "df": df,
     }
     DATASETS[ds_id] = record
-    return {k: v for k, v in record.items() if k != "df"}
+    return {k: v for k, v in record.items() if k not in ("df", "created_at")}
 
 
 # ---------------------------------------------------------------------------
@@ -156,8 +186,8 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -177,7 +207,9 @@ def health_check():
 async def upload_dataset(file: UploadFile = File(...)):
     if not file.filename or not file.filename.lower().endswith((".csv", ".tsv")):
         raise HTTPException(status_code=400, detail="Only .csv or .tsv files are supported.")
-    content = await file.read()
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"File too large (limit {MAX_UPLOAD_BYTES // (1024 * 1024)} MB).")
     try:
         df = _read_tabular_bytes(file.filename, content)
     except Exception as exc:
@@ -224,6 +256,7 @@ def quick_run_demo_preset(preset: str, background_tasks: BackgroundTasks):
     }
     JOBS[job_id] = {
         "id": job_id,
+        "created_at": time.time(),
         "dataset_a_id": demo_pair.dataset_a.id,
         "dataset_b_id": demo_pair.dataset_b.id,
         "mapping_config": mapping_config,
@@ -257,8 +290,10 @@ def _run_job_task(job_id: str):
     job = JOBS[job_id]
     try:
         job["status"] = "RUNNING"
-        ds_a = DATASETS[job["dataset_a_id"]]
-        ds_b = DATASETS[job["dataset_b_id"]]
+        ds_a = DATASETS.get(job["dataset_a_id"])
+        ds_b = DATASETS.get(job["dataset_b_id"])
+        if ds_a is None or ds_b is None:
+            raise ValueError("Dataset expired or server restarted; please re-upload.")
         mapping = job["mapping_config"]
         map_a = {field: cfg.get("a", []) for field, cfg in mapping.items()}
         map_b = {field: cfg.get("b", []) for field, cfg in mapping.items()}
@@ -287,9 +322,11 @@ def _run_job_task(job_id: str):
 def create_job(job_in: JobCreate, background_tasks: BackgroundTasks):
     if job_in.dataset_a_id not in DATASETS or job_in.dataset_b_id not in DATASETS:
         raise HTTPException(status_code=400, detail="Invalid dataset IDs.")
+    _evict_expired()
     job_id = str(uuid.uuid4())
     JOBS[job_id] = {
         "id": job_id,
+        "created_at": time.time(),
         "dataset_a_id": job_in.dataset_a_id,
         "dataset_b_id": job_in.dataset_b_id,
         "mapping_config": job_in.mapping_config,
@@ -331,6 +368,8 @@ def _compute_analytics(job: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "total_candidates": len(pairs),
+        "t_review": T_REVIEW,
+        "t_match": T_MATCH,
         "auto_matches": auto_matches,
         "reviews_needed": reviews_needed,
         "rejected": rejected,
@@ -380,25 +419,32 @@ def review_pair(job_id: str, review: ReviewUpdate, response: Response, pair_id: 
         raise HTTPException(status_code=404, detail="Job not found (server restarted; please re-run preset).")
     for p in job["pairs"]:
         if p["id"] == pair_id:
-            if "model_probability" not in p:
-                p["model_probability"] = p["probability"]
+            # `probability` always stays the model's calibrated score; the human verdict is
+            # stored separately so the histogram / mean confidence are not distorted.
+            p["model_probability"] = p["probability"]
             p["decision"] = review.label
-            p["human_reviewed"] = True
-            if review.label == "MATCH":
-                p["probability"] = 1.0
-            elif review.label == "NON_MATCH":
-                p["probability"] = 0.0
+            p["human_reviewed"] = review.label != "REVIEW"
+            p["human_label"] = review.label if review.label != "REVIEW" else None
+            if review.label == "REVIEW":
+                job["reviewed_ids"].discard(pair_id)
             else:
-                p["probability"] = p["model_probability"]
-            job["reviewed_ids"].add(pair_id)
+                job["reviewed_ids"].add(pair_id)
             return {
                 "status": "updated",
                 "pair_id": pair_id,
                 "decision": review.label,
                 "probability": p["probability"],
+                "human_reviewed": p["human_reviewed"],
                 "analytics": _compute_analytics(job),
             }
     raise HTTPException(status_code=404, detail="Pair not found.")
+
+
+def _csv_safe(v: Any) -> Any:
+    """Neutralise spreadsheet formula injection (=, +, -, @ at the start of a cell)."""
+    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + v
+    return v
 
 
 @app.get("/jobs/{job_id}/export")
@@ -412,6 +458,7 @@ def export_job_csv(job_id: str, type: str = "all"):
     elif type == "review":
         pairs = [p for p in pairs if p["decision"] == "REVIEW"]
 
+    base_cols = ["source1_entity_id", "candidate_entity_id", "decision", "confidence", "human_reviewed"]
     rows = []
     for p in pairs:
         row = {
@@ -419,14 +466,15 @@ def export_job_csv(job_id: str, type: str = "all"):
             "candidate_entity_id": p["record_b_id"],
             "decision": p["decision"],
             "confidence": p["probability"],
+            "human_reviewed": bool(p.get("human_reviewed")),
         }
         for k, v in (p.get("record_a_data") or {}).items():
-            row[f"A_{k}"] = v
+            row[f"A_{k}"] = _csv_safe(v)
         for k, v in (p.get("record_b_data") or {}).items():
-            row[f"B_{k}"] = v
+            row[f"B_{k}"] = _csv_safe(v)
         rows.append(row)
 
-    out_df = pd.DataFrame(rows)
+    out_df = pd.DataFrame(rows, columns=None if rows else base_cols)
     buf = io.StringIO()
     out_df.to_csv(buf, index=False)
     buf.seek(0)
@@ -440,14 +488,23 @@ def export_job_csv(job_id: str, type: str = "all"):
 @app.post("/resolve-pair")
 def resolve_single_pair(req: PairTestRequest):
     """Live endpoint for Trace Inspector custom pair testing."""
-    na = {**norm_name(req.name_a), **norm_addr(req.address_a, req.country_a), "phone_clean": "", "country_clean": req.country_a.lower()}
-    nb = {**norm_name(req.name_b), **norm_addr(req.address_b, req.country_b), "phone_clean": "", "country_clean": req.country_b.lower()}
-    feats = compute_pair_features(na, nb, fw_cos=0.0)
+    ca, cb = canon_country(req.country_a), canon_country(req.country_b)
+    na = {**norm_name(req.name_a), **norm_addr(req.address_a, req.country_a), "phone_clean": "", "country_clean": ca}
+    nb = {**norm_name(req.name_b), **norm_addr(req.address_b, req.country_b), "phone_clean": "", "country_clean": cb}
+    feats = compute_pair_features(na, nb, fw_cos=pair_block_score(na, nb))
     prob, decision = score_pair(feats)
+    warnings: list[str] = []
+    if ca != cb:
+        # The batch pipeline never compares across countries; mirror that here.
+        warnings.append("Countries differ: the batch pipeline would never block these records together.")
+        prob, decision = min(prob, 0.01), "NON_MATCH"
+    if not na["addr_norm"] or not nb["addr_norm"]:
+        warnings.append("One address is empty: the verdict rests on the name alone.")
     return {
         "decision": decision,
         "probability": prob,
         "norm_a": f"{na['name_core']} · skel({na['name_skel']}) · {na['addr_nolandmark']}",
         "norm_b": f"{nb['name_core']} · skel({nb['name_skel']}) · {nb['addr_nolandmark']}",
         "features": feats,
+        "warnings": warnings,
     }

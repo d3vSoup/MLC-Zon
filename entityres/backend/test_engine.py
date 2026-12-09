@@ -123,7 +123,82 @@ def test_quick_run_preset():
         assert post_rev.status_code == 200
         upd = post_rev.json()
         assert upd["decision"] == "MATCH"
-        assert upd["probability"] == 1.0
+        assert upd["human_reviewed"] is True
+        assert upd["probability"] == rev_rows[0]["probability"]  # model score is preserved
         assert upd["analytics"]["auto_matches"] == before_analytics["auto_matches"] + 1
         assert upd["analytics"]["reviews_needed"] == before_analytics["reviews_needed"] - 1
-        assert upd["analytics"]["confidence_histogram"][-1]["count"] == before_analytics["confidence_histogram"][-1]["count"] + 1
+        assert upd["analytics"]["confidence_histogram"] == before_analytics["confidence_histogram"]
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for audit fixes
+# ---------------------------------------------------------------------------
+from engine import canon_country, norm_addr, norm_name  # noqa: E402
+
+COLS = {"business_name": {"a": ["business_name"], "b": ["business_name"]},
+        "business_address": {"a": ["business_address"], "b": ["business_address"]},
+        "country": {"a": ["country"], "b": ["country"]}}
+
+
+def _upload(name, text):
+    r = client.post("/datasets", files={"file": (name, text.encode("utf-8"), "text/csv")})
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def _run(a_csv, b_csv, mapping=COLS):
+    a, b = _upload("a.csv", a_csv), _upload("b.csv", b_csv)
+    job = client.post("/jobs", json={"dataset_a_id": a, "dataset_b_id": b, "mapping_config": mapping}).json()
+    return job["id"], client.get(f"/jobs/{job['id']}").json()
+
+
+def test_probe_country_mismatch_is_non_match():
+    body = {"name_a": "Apple Inc", "address_a": "1 Infinite Loop, Cupertino, CA", "country_a": "US",
+            "name_b": "Apple Inc", "address_b": "1 Infinite Loop, Cupertino, CA", "country_b": "India"}
+    data = client.post("/resolve-pair", json=body).json()
+    assert data["decision"] == "NON_MATCH"
+    assert any("Countries differ" in w for w in data["warnings"])
+
+
+def test_country_aliases_gate_together():
+    assert canon_country("US") == canon_country("USA") == canon_country("United States")
+    hdr = "business_name,business_address,country\n"
+    _, job = _run(hdr + "Foo Inc,1 Main St,United States\n", hdr + "Foo Inc,1 Main Street,USA\n")
+    assert job["status"] == "COMPLETED", job
+
+
+def test_five_digit_house_number_is_not_a_zip():
+    assert norm_addr("17560 Ellis Road, Tahlequah, OK", "US")["postal"] == ""
+    assert norm_addr("1 Main St, Austin, TX 78701", "US")["postal"] == "78701"
+    assert norm_addr("12 MG Road, Pune 411001", "India")["postal"] == "411001"
+
+
+def test_li_is_only_a_legal_suffix_in_indic_script():
+    assert norm_name("Li Auto Inc")["name_core"] == "li auto"
+    assert "ltd" in norm_name("अल ब्लू कंसल्टेंसी प्रा. लि.")["legal_class"]
+
+
+def test_bad_mapping_column_fails_job():
+    hdr = "business_name,business_address,country\n"
+    bad = {"business_name": {"a": ["nope"], "b": ["nope"]}}
+    _, job = _run(hdr + "Foo,1 St,US\n", hdr + "Foo,1 St,US\n", bad)
+    assert job["status"] == "FAILED" and "not found" in job["error"]
+
+
+def test_export_neutralises_formulas_and_has_header_when_empty():
+    hdr = "business_name,business_address,country\n"
+    row = '"=HYPERLINK(""http://evil"")",1 Main St,US\n'
+    jid, job = _run(hdr + row, hdr + row)
+    assert job["status"] == "COMPLETED"
+    csv_text = client.get(f"/jobs/{jid}/export").text
+    assert "'=HYPERLINK" in csv_text and ",=HYPERLINK" not in csv_text
+    empty = client.get(f"/jobs/{jid}/export?type=review").text
+    assert empty.startswith("source1_entity_id")
+
+
+def test_upload_limits_and_latin1():
+    big = "business_name,business_address,country\n" + "Foo,1 St,US\n" * 6000
+    assert client.post("/datasets", files={"file": ("big.csv", big.encode(), "text/csv")}).status_code == 400
+    latin = "business_name,business_address,country\nCaf\xe9,rue,France\n".encode("latin-1")
+    r = client.post("/datasets", files={"file": ("l.csv", latin, "text/csv")}).json()
+    assert r["profile_data"]["samples"][0]["business_name"] == "Caf\u00e9"

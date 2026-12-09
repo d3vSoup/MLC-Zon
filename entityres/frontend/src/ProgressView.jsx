@@ -13,6 +13,7 @@ const STAGES = [
 export default function ProgressView({ jobId, canMap, setView, onReset }) {
   const [job, setJob] = useState(null);
   const [elapsed, setElapsed] = useState(0);
+  const [waking, setWaking] = useState(false);
 
   useEffect(() => {
     const start = Date.now();
@@ -24,10 +25,23 @@ export default function ProgressView({ jobId, canMap, setView, onReset }) {
     if (!jobId) return;
 
     let active = true;
+    let interval; // declared before poll() so the first (immediate) poll can safely clear it
+    const startedAt = Date.now();
     const poll = async () => {
       try {
-        const res = await fetch(`/api/jobs/${jobId}`);
-        if (!res.ok || !active) return;
+        const res = await fetch(`/api/jobs/${jobId}`, { cache: 'no-store' });
+        if (!active) return;
+        if (res.status === 404) {
+          clearInterval(interval);
+          setJob({
+            status: 'FAILED',
+            progress: 0,
+            error: 'Job not found - the server was restarted or the job expired. Please run it again.',
+          });
+          return;
+        }
+        if (!res.ok) return;
+        setWaking(false);
         const data = await res.json();
         setJob(data);
         if (data.status === 'COMPLETED') {
@@ -40,11 +54,12 @@ export default function ProgressView({ jobId, canMap, setView, onReset }) {
         }
       } catch (err) {
         console.error(err);
+        if (Date.now() - startedAt > 6000) setWaking(true);
       }
     };
 
+    interval = setInterval(poll, 350);
     poll();
-    const interval = setInterval(poll, 350);
     return () => {
       active = false;
       clearInterval(interval);
@@ -118,9 +133,16 @@ export default function ProgressView({ jobId, canMap, setView, onReset }) {
             </div>
           ) : (
             <div className="divide-y divide-[var(--line-soft)]">
-              {STAGES.map((stage) => {
-                const done = progress > stage.threshold + 12 || job?.status === 'COMPLETED';
-                const active = !done && progress >= stage.threshold;
+              {waking && !job && (
+                <div className="px-5 py-3 font-mono text-[11px] text-[var(--amber)]">
+                  Waking the server - the free tier can take ~30 s on the first request...
+                </div>
+              )}
+              {STAGES.map((stage, idx) => {
+                // Drive the checklist from the stage the backend actually reports.
+                const currentIdx = STAGES.findIndex((s) => s.id === job?.stage);
+                const done = job?.status === 'COMPLETED' || (currentIdx >= 0 && idx < currentIdx);
+                const active = !done && currentIdx === idx;
                 return (
                   <div key={stage.id} className="flex items-center justify-between px-5 py-3.5 text-xs">
                     <div className="flex items-center gap-3">

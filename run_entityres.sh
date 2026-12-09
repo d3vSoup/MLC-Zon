@@ -15,6 +15,11 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# Use the project's virtualenv if one exists
+for venv in "$ROOT_DIR/../.venv" "$ROOT_DIR/backend/.venv"; do
+  [ -f "$venv/bin/activate" ] && source "$venv/bin/activate" && break
+done
+
 # Start FastAPI backend on port 8000
 cd "$ROOT_DIR/backend"
 python3 -m uvicorn main:app --host 127.0.0.1 --port 8000 &
@@ -30,6 +35,6 @@ echo "Backend API:  http://127.0.0.1:8000/docs"
 echo "Frontend UI:  http://localhost:5173"
 echo "Press Ctrl+C to stop both servers."
 
-open "http://localhost:5173" 2>/dev/null || true
+(open "http://localhost:5173" || xdg-open "http://localhost:5173") >/dev/null 2>&1 || true
 
 wait

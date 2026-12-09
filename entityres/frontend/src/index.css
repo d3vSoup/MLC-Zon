@@ -1,7 +1,9 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-sans: 'Inter', 'Noto Sans Devanagari', 'Noto Sans Bengali', 'Noto Sans Tamil', 'Noto Sans Telugu',
+    'Noto Sans Kannada', 'Noto Sans Gujarati', 'Noto Sans Malayalam', 'Noto Sans Gurmukhi', -apple-system,
+    BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -12,7 +14,7 @@
   --ink: #0a0a0a;
   --ink-2: #3a3a37;
   --muted: #6c6c68;
-  --faint: #9c9c96;
+  --faint: #73736f;
   --line: #0a0a0a;
   --line-soft: #d2d2cc;
   --hot: #ff3b1f;
@@ -75,9 +77,29 @@ body::before {
   body.has-kinetic-cursor,
   body.has-kinetic-cursor a,
   body.has-kinetic-cursor button,
-  body.has-kinetic-cursor label {
+  body.has-kinetic-cursor label,
+  body.has-kinetic-cursor .cursor-pointer,
+  body.has-kinetic-cursor [role="tab"] {
     cursor: none;
   }
+  /* keep the real text caret / dropdown arrow where it is useful */
+  body.has-kinetic-cursor input,
+  body.has-kinetic-cursor textarea,
+  body.has-kinetic-cursor select {
+    cursor: auto;
+  }
+}
+
+#k-cursor-dot,
+#k-cursor-ring {
+  top: 0;
+  left: 0;
+  opacity: 0;
+  will-change: transform;
+}
+
+body.k-visible #k-cursor-dot {
+  opacity: 1;
 }
 
 #k-cursor-dot {
@@ -87,7 +109,6 @@ body::before {
   background: var(--ink);
   pointer-events: none;
   z-index: 9999;
-  transform: translate(-50%, -50%);
   transition-property: width, height, background-color;
   transition-duration: 180ms;
   transition-timing-function: var(--ease-out-expo);
@@ -100,11 +121,13 @@ body::before {
   border: 1.5px solid var(--ink);
   pointer-events: none;
   z-index: 9998;
-  transform: translate(-50%, -50%);
-  opacity: 0.35;
   transition-property: width, height, border-color, opacity;
   transition-duration: 280ms;
   transition-timing-function: var(--ease-out-expo);
+}
+
+body.k-visible #k-cursor-ring {
+  opacity: 0.35;
 }
 
 body.k-hover #k-cursor-dot {

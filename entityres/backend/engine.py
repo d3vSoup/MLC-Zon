@@ -113,10 +113,27 @@ LEGAL = {
     "ltd": "ltd", "limited": "ltd", "limitet": "ltd", "limirrad": "ltd",
     "pvt": "pvt", "private": "pvt", "praivet": "pvt", "piraivet": "pvt", "praivarr": "pvt",
     "co": "co", "company": "co", "opc": "opc",
-    "pra": "pvt", "li": "ltd", "elaelapi": "llp", "llapi": "llp",
     "sa": "sa", "sas": "sas", "sasu": "sasu", "sarl": "sarl", "eurl": "eurl", "snc": "snc",
     "sci": "sci", "scop": "scop", "selarl": "selarl",
 }
+
+# Artefacts of transliterating Devanagari "प्रा. लि." etc. Only valid when the raw
+# name actually contained Indic script (otherwise "Li Auto" would lose "li").
+INDIC_LEGAL = {"pra": "pvt", "li": "ltd", "elaelapi": "llp", "llapi": "llp"}
+
+COUNTRY_ALIASES = {
+    "us": "us", "usa": "us", "u s": "us", "u s a": "us", "united states": "us",
+    "united states of america": "us", "america": "us",
+    "in": "india", "ind": "india", "bharat": "india", "india": "india",
+    "fr": "france", "fra": "france", "france": "france", "république française": "france",
+}
+
+
+def canon_country(c: Any) -> str:
+    """Canonical lowercase country key so 'US' / 'USA' / 'United States' gate together."""
+    key = NONALNUM.sub(" ", str(c or "").lower()).strip()
+    return COUNTRY_ALIASES.get(key, key)
+
 
 NAME_STOP = {"the", "com", "www", "net", "org", "and", "of", "de", "du", "la", "le", "les", "des", "et"}
 
@@ -215,8 +232,9 @@ def skeleton(tokens: list[str]) -> str:
 def norm_name(raw: str) -> dict[str, Any]:
     n = fold(raw)
     toks = n.split()
-    legal = sorted({LEGAL[t] for t in toks if t in LEGAL})
-    core = [t for t in toks if t not in LEGAL and t not in NAME_STOP]
+    legal_map = {**LEGAL, **INDIC_LEGAL} if INDIC_RE.search(str(raw or "")) else LEGAL
+    legal = sorted({legal_map[t] for t in toks if t in legal_map})
+    core = [t for t in toks if t not in legal_map and t not in NAME_STOP]
     core_str = " ".join(core) or n
     return {
         "name_norm": n,
@@ -229,9 +247,15 @@ def norm_name(raw: str) -> dict[str, Any]:
 def norm_addr(raw: str, country: str = "") -> dict[str, Any]:
     a = fold(raw)
     raw_nums = DIGITS.findall(a)
-    postal = next((d for d in reversed(raw_nums) if len(d) in (5, 6) and not d.startswith("00")), "")
+    ck = canon_country(country)
+    # 6-digit PIN (India) / 5-digit ZIP (US, France) – only when it is the LAST number in
+    # the address, otherwise a 5-digit US house number ("17560 Ellis Road") is mistaken for a ZIP.
+    want = {"india": (6,), "us": (5,), "france": (5,)}.get(ck, (5, 6))
+    last = raw_nums[-1] if raw_nums else ""
+    first_tok = a.split()[0] if a.split() else ""
+    postal = last if (len(last) in want and not last.startswith("00") and first_tok != last) else ""
     a = GLUE.sub(" ", ORDINAL.sub(r"\1", PHRASE_RE.sub(lambda m: PLACE_PHRASES[m.group(1)], a)))
-    is_fr = str(country).strip().lower() == "france"
+    is_fr = canon_country(country) == "france"
     toks = []
     for t in a.split():
         if t.isdigit():
@@ -274,7 +298,7 @@ def normalize_record(rec: dict[str, Any], mapping: dict[str, str]) -> dict[str, 
         **nn,
         **na,
         "phone_clean": re.sub(r"\D+", "", raw_phone)[-10:] if raw_phone else "",
-        "country_clean": raw_country.lower().strip(),
+        "country_clean": canon_country(raw_country),
     }
 
 
@@ -366,9 +390,7 @@ def score_batch(feat_list: list[dict[str, Optional[float]]]) -> list[tuple[float
             eps = 1e-6
             clipped = np.clip(raw_probs, eps, 1.0 - eps)
             logits = np.log(clipped / (1.0 - clipped))
-            # Temperature-damped calibration preserves fine-grained probability ranking
-            # while maintaining sharp decision boundary separation at T=0.35 / T=0.78
-            z = 0.85 * logits + float(calib.get("intercept", 0.0))
+            z = float(calib.get("coef", 1.0)) * logits + float(calib.get("intercept", 0.0))
             probs = 1.0 / (1.0 + np.exp(-z))
         elif calib is not None and "x" in calib:
             probs = np.interp(raw_probs, calib["x"], calib["y"])
@@ -410,6 +432,31 @@ def score_pair(feats: dict[str, Optional[float]]) -> tuple[float, str]:
     return prob, dec
 
 
+def pair_block_score(na: dict[str, Any], nb: dict[str, Any]) -> float:
+    """Same 0.55*fw + 0.45*hh blocking cosine the batch run feeds the model (fit on the pair only)."""
+    def docs(n):
+        fw = f"{n['name_norm']} {n['addr_norm']}".strip() or "empty"
+        hh = f"{n['name_core']} {n['name_skel']} {n['addr_nolandmark']}".strip() or "empty"
+        return fw, hh
+    (fa, ha), (fb, hb) = docs(na), docs(nb)
+    try:
+        m = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 4)).fit_transform([fa, fb])
+        c_fw = float((m[0] @ m[1].T).toarray()[0, 0])
+        m = TfidfVectorizer(token_pattern=r"\S+").fit_transform([ha, hb])
+        c_hh = float((m[0] @ m[1].T).toarray()[0, 0])
+    except ValueError:
+        return 0.0
+    return round(0.55 * c_fw + 0.45 * c_hh, 4)
+
+
+def _check_mapping(df: pd.DataFrame, mapping: dict[str, list[str]], side: str) -> None:
+    missing = [c for cols in mapping.values() for c in (cols if isinstance(cols, list) else [cols]) if c not in df.columns]
+    if missing:
+        raise ValueError(f"Mapped column(s) not found in dataset {side}: {sorted(set(missing))}")
+    if not any(mapping.get(f) for f in ("business_name", "business_address")):
+        raise ValueError(f"Dataset {side}: map at least business_name or business_address.")
+
+
 def run_resolution_pipeline(
     df_a: pd.DataFrame,
     df_b: pd.DataFrame,
@@ -423,6 +470,8 @@ def run_resolution_pipeline(
     if progress_cb:
         progress_cb("initializing", 8)
 
+    _check_mapping(df_a, mapping_a, "A")
+    _check_mapping(df_b, mapping_b, "B")
     records_a = df_a.fillna("").to_dict(orient="records")
     records_b = df_b.fillna("").to_dict(orient="records")
 
@@ -442,32 +491,39 @@ def run_resolution_pipeline(
     docs_b_fw = [f"{n['name_norm']} {n['addr_norm']}".strip() or "empty" for n in norm_b]
 
     vec_fw = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 4), min_df=1, max_features=25000)
-    mat_all = vec_fw.fit_transform(docs_a_fw + docs_b_fw)
-    sim_matrix = (mat_all[: len(records_a)] @ mat_all[len(records_a) :].T).toarray()
-
+    mat_fw = vec_fw.fit_transform(docs_a_fw + docs_b_fw)
     docs_a_hh = [f"{n['name_core']} {n['name_skel']} {n['addr_nolandmark']}".strip() or "empty" for n in norm_a]
     docs_b_hh = [f"{n['name_core']} {n['name_skel']} {n['addr_nolandmark']}".strip() or "empty" for n in norm_b]
     vec_hh = TfidfVectorizer(token_pattern=r"\S+", min_df=1, max_features=25000)
-    mat_hh_all = vec_hh.fit_transform(docs_a_hh + docs_b_hh)
-    sim_hh = (mat_hh_all[: len(records_a)] @ mat_hh_all[len(records_a) :].T).toarray()
+    mat_hh = vec_hh.fit_transform(docs_a_hh + docs_b_hh)
 
-    combined_block = 0.55 * sim_matrix + 0.45 * sim_hh
+    nA, nB = len(records_a), len(records_b)
+    fw_a, fw_b = mat_fw[:nA], mat_fw[nA:].T.tocsc()
+    hh_a, hh_b = mat_hh[:nA], mat_hh[nA:].T.tocsc()
+    ctry_b = np.array([n["country_clean"] for n in norm_b], dtype=object)
 
-    top_k = min(6, len(records_b))
+    top_k = min(6, nB)
     candidate_pairs_idx: list[tuple[int, int, float]] = []
-    seen_pairs: set[tuple[int, int]] = set()
+    CHUNK = 256  # bounds memory to CHUNK x nB floats instead of nA x nB
+    for lo in range(0, nA, CHUNK):
+        hi = min(nA, lo + CHUNK)
+        blk = 0.55 * (fw_a[lo:hi] @ fw_b).toarray() + 0.45 * (hh_a[lo:hi] @ hh_b).toarray()
+        for r in range(hi - lo):
+            i = lo + r
+            row = blk[r]
+            ca = norm_a[i]["country_clean"]
+            if ca:  # within-country gate, applied before top-k so mismatches never use up slots
+                row = np.where((ctry_b != "") & (ctry_b != ca), -1.0, row)
+            idx = np.argpartition(-row, top_k - 1)[:top_k]
+            for j in idx[np.argsort(-row[idx])]:
+                if row[j] >= 0.0:
+                    candidate_pairs_idx.append((i, int(j), float(row[j])))
 
-    for i in range(len(records_a)):
-        row_scores = combined_block[i]
-        top_indices = np.argsort(row_scores)[::-1][:top_k]
-        for j in top_indices:
-            j = int(j)
-            ca, cb = norm_a[i]["country_clean"], norm_b[j]["country_clean"]
-            if ca and cb and ca != cb:
-                continue
-            if (i, j) not in seen_pairs:
-                seen_pairs.add((i, j))
-                candidate_pairs_idx.append((i, j, float(combined_block[i, j])))
+    if not candidate_pairs_idx:
+        raise ValueError(
+            "No candidate pairs were generated. Check that the country column (if mapped) uses "
+            "compatible values on both sides and that the name/address columns are mapped correctly."
+        )
 
     if progress_cb:
         progress_cb("features", 70)
