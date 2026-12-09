@@ -83,9 +83,14 @@ function PairInspector({ pair, onReviewAction }) {
             <span className="text-[var(--hot)]">↔</span>
             <span>{pair.record_b_id}</span>
           </div>
-          <div className="mt-1 flex items-center gap-2 font-mono text-[11px] text-[var(--muted)] tabular-nums">
+          <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--muted)] tabular-nums">
             <span className="font-bold text-[var(--ink)]">p = {(pair.probability * 100).toFixed(1)}%</span>
             <StatusBadge decision={pair.decision} />
+            {pair.human_reviewed && pair.model_probability != null && (
+              <span className="border border-[var(--line-soft)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] text-[var(--muted)]">
+                HUMAN · ML was {(pair.model_probability * 100).toFixed(1)}%
+              </span>
+            )}
           </div>
         </div>
 
@@ -242,14 +247,19 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState(null);
 
-  const loadData = useCallback(async () => {
+  const showToast = useCallback((msg, isError = false) => {
+    setToast({ msg, isError });
+    setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  const loadData = useCallback(async (silent = false) => {
     if (!jobId) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const decisionParam = activeTab === 'all' ? '' : `&decision=${activeTab}`;
       const [analyticsRes, resultsRes] = await Promise.all([
-        fetch(`/api/jobs/${jobId}/analytics`),
-        fetch(`/api/jobs/${jobId}/results?page=${page}&page_size=${PAGE_SIZE}${decisionParam}`),
+        fetch(`/api/jobs/${jobId}/analytics`, { cache: 'no-store' }),
+        fetch(`/api/jobs/${jobId}/results?page=${page}&page_size=${PAGE_SIZE}${decisionParam}`, { cache: 'no-store' }),
       ]);
 
       if (analyticsRes.ok) {
@@ -261,13 +271,17 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
         setResults(rows);
         setTotalCount(Number.isFinite(headerTotal) && headerTotal >= 0 ? headerTotal : rows.length);
         setSelectedPairId((prev) => (rows.some((r) => r.id === prev) ? prev : rows[0]?.id || null));
+      } else if (!silent) {
+        const errData = await resultsRes.json().catch(() => ({}));
+        showToast(errData.detail || 'Could not load results.', true);
       }
     } catch (err) {
       console.error(err);
+      if (!silent) showToast('Network error loading results.', true);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  }, [jobId, activeTab, page]);
+  }, [jobId, activeTab, page, showToast]);
 
   useEffect(() => {
     loadData();
@@ -307,21 +321,46 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
   const handleReviewAction = useCallback(
     async (pairId, label) => {
       try {
-        const res = await fetch(`/api/jobs/${jobId}/reviews?pair_id=${pairId}`, {
+        const res = await fetch(`/api/jobs/${jobId}/reviews?pair_id=${encodeURIComponent(pairId)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ label }),
         });
-        if (res.ok) {
-          setToast(`Pair updated to ${label}`);
-          setTimeout(() => setToast(null), 2200);
-          await loadData();
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(data.detail || `Failed to update pair (${res.status})`, true);
+          return;
         }
+        if (data.analytics) {
+          setAnalytics(data.analytics);
+        }
+        setResults((prev) => {
+          if (activeTab === 'REVIEW' || (activeTab !== 'all' && activeTab !== label)) {
+            return prev.filter((r) => r.id !== pairId);
+          }
+          return prev.map((r) =>
+            r.id === pairId
+              ? {
+                  ...r,
+                  model_probability: r.model_probability ?? r.probability,
+                  probability: data.probability ?? (label === 'MATCH' ? 1.0 : 0.0),
+                  decision: label,
+                  human_reviewed: true,
+                }
+              : r
+          );
+        });
+        if (activeTab === 'REVIEW') {
+          setTotalCount((c) => Math.max(0, c - 1));
+        }
+        showToast(`Pair marked ${label} (${((data.probability ?? (label === 'MATCH' ? 1.0 : 0.0)) * 100).toFixed(0)}%)`);
+        await loadData(true);
       } catch (err) {
         console.error(err);
+        showToast('Network error updating pair.', true);
       }
     },
-    [jobId, loadData]
+    [jobId, activeTab, loadData, showToast]
   );
 
   const activeFocusPair = filteredResults[focusIdx] || filteredResults[0];
@@ -369,8 +408,12 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
       />
 
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 border-2 border-[var(--ink)] bg-[var(--ink)] px-4 py-2 font-mono text-xs font-bold uppercase tracking-[0.08em] text-[var(--paper)] shadow-[var(--shadow-hard)]">
-          {toast}
+        <div
+          className={`fixed bottom-5 right-5 z-50 border-2 border-[var(--ink)] px-4 py-2 font-mono text-xs font-bold uppercase tracking-[0.08em] shadow-[var(--shadow-hard)] ${
+            toast.isError ? 'bg-[var(--red)] text-white' : 'bg-[var(--ink)] text-[var(--paper)]'
+          }`}
+        >
+          {toast.msg}
         </div>
       )}
 
@@ -515,7 +558,7 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
                   key={t.id}
                   type="button"
                   onClick={() => handleTabChange(t.id)}
-                  className={`flex items-center gap-1.5 border-b-3 px-3.5 py-2.5 font-mono text-[11px] font-bold uppercase tracking-[0.08em] transition-colors ${
+                  className={`flex items-center gap-1.5 border-b-[3px] px-3.5 py-2.5 font-mono text-[11px] font-bold uppercase tracking-[0.08em] transition-colors ${
                     activeTab === t.id
                       ? 'border-[var(--hot)] bg-[var(--surface)] text-[var(--hot)]'
                       : 'border-transparent text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--ink)]'
@@ -722,20 +765,22 @@ export default function ResultsView({ jobId, hasDatasets, setView, onReset }) {
                             onClick={(e) => e.stopPropagation()}
                           >
                             {r.decision === 'REVIEW' ? (
-                              <div className="inline-flex items-center gap-1">
+                              <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
                                   title="Approve as Match"
+                                  aria-label={`Approve ${r.record_a_id} and ${r.record_b_id} as match`}
                                   onClick={() => handleReviewAction(r.id, 'MATCH')}
-                                  className="border border-[var(--green-bd)] bg-[var(--green-bg)] p-1 text-[var(--green)] hover:bg-[var(--green)] hover:text-white"
+                                  className="border border-[var(--green-bd)] bg-[var(--green-bg)] p-1.5 text-[var(--green)] transition-colors hover:bg-[var(--green)] hover:text-white"
                                 >
                                   <Check className="h-3.5 w-3.5" />
                                 </button>
                                 <button
                                   type="button"
                                   title="Reject as Non-Match"
+                                  aria-label={`Reject ${r.record_a_id} and ${r.record_b_id} as non-match`}
                                   onClick={() => handleReviewAction(r.id, 'NON_MATCH')}
-                                  className="border border-[var(--red-bd)] bg-[var(--red-bg)] p-1 text-[var(--red)] hover:bg-[var(--red)] hover:text-white"
+                                  className="border border-[var(--red-bd)] bg-[var(--red-bg)] p-1.5 text-[var(--red)] transition-colors hover:bg-[var(--red)] hover:text-white"
                                 >
                                   <X className="h-3.5 w-3.5" />
                                 </button>

@@ -111,3 +111,19 @@ def test_quick_run_preset():
     status_res = client.get(f"/jobs/{job_id}")
     assert status_res.status_code == 200
     assert status_res.json()["status"] == "COMPLETED"
+
+    # Test human review updates decision, probability, and histogram analytics
+    rev_res = client.get(f"/jobs/{job_id}/results?decision=REVIEW&page=1&page_size=5")
+    assert rev_res.status_code == 200
+    rev_rows = rev_res.json()
+    if rev_rows:
+        pair_id = rev_rows[0]["id"]
+        before_analytics = client.get(f"/jobs/{job_id}/analytics").json()
+        post_rev = client.post(f"/jobs/{job_id}/reviews?pair_id={pair_id}", json={"label": "MATCH"})
+        assert post_rev.status_code == 200
+        upd = post_rev.json()
+        assert upd["decision"] == "MATCH"
+        assert upd["probability"] == 1.0
+        assert upd["analytics"]["auto_matches"] == before_analytics["auto_matches"] + 1
+        assert upd["analytics"]["reviews_needed"] == before_analytics["reviews_needed"] - 1
+        assert upd["analytics"]["confidence_histogram"][-1]["count"] == before_analytics["confidence_histogram"][-1]["count"] + 1

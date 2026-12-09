@@ -307,18 +307,15 @@ def create_job(job_in: JobCreate, background_tasks: BackgroundTasks):
 
 
 @app.get("/jobs/{job_id}", response_model=JobResponse)
-def get_job(job_id: str):
+def get_job(job_id: str, response: Response):
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     job = JOBS.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
     return JobResponse(**job)
 
 
-@app.get("/jobs/{job_id}/analytics")
-def get_job_analytics(job_id: str):
-    job = JOBS.get(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found.")
+def _compute_analytics(job: dict[str, Any]) -> dict[str, Any]:
     pairs = job["pairs"]
     probs = [p["probability"] for p in pairs]
     auto_matches = sum(1 for p in pairs if p["decision"] == "MATCH")
@@ -346,6 +343,15 @@ def get_job_analytics(job_id: str):
     }
 
 
+@app.get("/jobs/{job_id}/analytics")
+def get_job_analytics(job_id: str, response: Response):
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return _compute_analytics(job)
+
+
 @app.get("/jobs/{job_id}/results")
 def get_job_results(
     job_id: str,
@@ -354,6 +360,7 @@ def get_job_results(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=500),
 ):
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     job = JOBS.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
@@ -366,15 +373,31 @@ def get_job_results(
 
 
 @app.post("/jobs/{job_id}/reviews")
-def review_pair(job_id: str, review: ReviewUpdate, pair_id: str = Query(...)):
+def review_pair(job_id: str, review: ReviewUpdate, response: Response, pair_id: str = Query(...)):
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     job = JOBS.get(job_id)
     if not job:
-        raise HTTPException(status_code=404, detail="Job not found.")
+        raise HTTPException(status_code=404, detail="Job not found (server restarted; please re-run preset).")
     for p in job["pairs"]:
         if p["id"] == pair_id:
+            if "model_probability" not in p:
+                p["model_probability"] = p["probability"]
             p["decision"] = review.label
+            p["human_reviewed"] = True
+            if review.label == "MATCH":
+                p["probability"] = 1.0
+            elif review.label == "NON_MATCH":
+                p["probability"] = 0.0
+            else:
+                p["probability"] = p["model_probability"]
             job["reviewed_ids"].add(pair_id)
-            return {"status": "updated", "pair_id": pair_id, "decision": review.label}
+            return {
+                "status": "updated",
+                "pair_id": pair_id,
+                "decision": review.label,
+                "probability": p["probability"],
+                "analytics": _compute_analytics(job),
+            }
     raise HTTPException(status_code=404, detail="Pair not found.")
 
 
