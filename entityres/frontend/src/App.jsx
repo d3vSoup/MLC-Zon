@@ -76,6 +76,36 @@ const DEMO_PRESETS = [
   },
 ];
 
+// Count columns in the first line of a CSV/TSV, ignoring delimiters inside quotes.
+function countHeaderColumns(line) {
+  let best = 0;
+  for (const d of [',', ';', '\t', '|']) {
+    let inQuotes = false;
+    let n = 1;
+    for (const ch of line) {
+      if (ch === '"') inQuotes = !inQuotes;
+      else if (ch === d && !inQuotes) n += 1;
+    }
+    if (n > best) best = n;
+  }
+  return line.trim() ? best : 0;
+}
+
+// --- tiny hash router so refresh / Back / Forward behave like a real app ---
+function viewToHash(name, params = {}) {
+  if (name === 'landing') return '';
+  if ((name === 'progress' || name === 'results') && params.jobId) return `#/${name}/${params.jobId}`;
+  return `#/${name}`;
+}
+
+function hashToView(hash) {
+  const m = /^#\/(workspace|mapping|probe|progress|results)(?:\/([\w-]+))?$/.exec(hash || '');
+  if (!m) return null;
+  const [, name, jobId] = m;
+  if ((name === 'progress' || name === 'results') && !jobId) return { name: 'workspace', params: {} };
+  return { name, params: jobId ? { jobId } : {} };
+}
+
 function formatBytes(bytes) {
   if (!bytes) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
@@ -256,6 +286,7 @@ function EquationBar() {
 function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
   const progressRef = useRef(null);
   const [slow, setSlow] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
     let raf = 0;
@@ -317,15 +348,54 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
             </button>
           </nav>
 
-          <button
-            type="button"
-            onClick={onOpenWorkspace}
-            className="btn-kinetic px-4 py-2 text-[11px]"
-          >
-            <span>Open Workbench</span>
-            <span>&rarr;</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-label="Menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((v) => !v)}
+              className="border-2 border-[var(--ink)] bg-[var(--surface)] px-2.5 py-2 font-mono text-[11px] font-bold uppercase md:hidden"
+            >
+              {menuOpen ? 'Close' : 'Menu'}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenWorkspace}
+              className="btn-kinetic px-4 py-2 text-[11px]"
+            >
+              <span>Open Workbench</span>
+              <span>&rarr;</span>
+            </button>
+          </div>
         </div>
+        {menuOpen && (
+          <nav
+            aria-label="Sections"
+            className="flex flex-col border-t-2 border-[var(--ink)] bg-[var(--surface)] font-mono text-[12px] font-bold uppercase tracking-[0.1em] md:hidden"
+          >
+            {[
+              ['#how', 'How it works'],
+              ['#proof', 'Benchmarks'],
+              ['#case-study', 'Case study'],
+            ].map(([href, label]) => (
+              <a
+                key={href}
+                href={href}
+                onClick={() => setMenuOpen(false)}
+                className="border-b border-[var(--line-soft)] px-4 py-3 text-[var(--ink)] no-underline"
+              >
+                {label}
+              </a>
+            ))}
+            <button
+              type="button"
+              onClick={onOpenProbe}
+              className="px-4 py-3 text-left text-[var(--hot)]"
+            >
+              Live Probe
+            </button>
+          </nav>
+        )}
       </header>
 
       {/* Hero Section */}
@@ -610,15 +680,20 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
 }
 
 function App() {
-  const [viewState, setViewState] = useState({ name: 'landing', params: {} });
+  const [viewState, setViewState] = useState(() => {
+    const initial = hashToView(window.location.hash);
+    // Mapping needs in-memory datasets that do not survive a reload.
+    if (!initial || initial.name === 'mapping') return { name: initial ? 'workspace' : 'landing', params: {} };
+    return initial;
+  });
   const [fileA, setFileA] = useState(null);
   const [fileB, setFileB] = useState(null);
   const [metaA, setMetaA] = useState(null);
   const [metaB, setMetaB] = useState(null);
   const [datasetA, setDatasetA] = useState(null);
   const [datasetB, setDatasetB] = useState(null);
-  const [lastJobId, setLastJobId] = useState(null);
-  const [jobCompleted, setJobCompleted] = useState(false);
+  const [lastJobId, setLastJobId] = useState(() => hashToView(window.location.hash)?.params?.jobId ?? null);
+  const [jobCompleted, setJobCompleted] = useState(() => hashToView(window.location.hash)?.name === 'results');
   const [uploading, setUploading] = useState(false);
   const [loadingPreset, setLoadingPreset] = useState(null);
   const [uploadError, setUploadError] = useState(null);
@@ -632,7 +707,41 @@ function App() {
       setJobCompleted(true);
     }
     setViewState({ name, params });
+    const target = viewToHash(name, params);
+    if (window.location.hash !== target) {
+      const url = target || window.location.pathname + window.location.search;
+      // progress -> results replaces the entry; otherwise Back would land on a finished
+      // progress screen that immediately redirects forward again (a back-button trap).
+      if (name === 'results' && window.location.hash.startsWith('#/progress/')) {
+        window.history.replaceState(null, '', url);
+      } else {
+        window.history.pushState(null, '', url);
+      }
+    }
     window.scrollTo({ top: 0, behavior: 'instant' });
+  }, []);
+
+  // Back / Forward: restore the view named in the URL.
+  useEffect(() => {
+    const onPop = () => {
+      const next = hashToView(window.location.hash);
+      if (!next) {
+        // plain anchors on the landing page (#how, #proof...) keep the current view
+        if (!window.location.hash) setViewState({ name: 'landing', params: {} });
+        return;
+      }
+      if (next.name === 'mapping') {
+        setViewState((cur) => (cur.name === 'mapping' ? cur : { name: 'workspace', params: {} }));
+        return;
+      }
+      if (next.params.jobId) {
+        setLastJobId(next.params.jobId);
+        setJobCompleted(next.name === 'results');
+      }
+      setViewState(next);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
   }, []);
 
   const resetWorkspace = () => {
@@ -653,8 +762,7 @@ function App() {
     reader.onload = (ev) => {
       const text = String(ev.target?.result || '');
       const firstLine = text.split(/\r?\n/)[0] || '';
-      const cols = firstLine ? firstLine.split(/[,;\t|]/).length : 0;
-      setter({ cols });
+      setter({ cols: countHeaderColumns(firstLine) });
     };
     reader.readAsText(file.slice(0, 4096));
   };

@@ -202,3 +202,27 @@ def test_upload_limits_and_latin1():
     latin = "business_name,business_address,country\nCaf\xe9,rue,France\n".encode("latin-1")
     r = client.post("/datasets", files={"file": ("l.csv", latin, "text/csv")}).json()
     assert r["profile_data"]["samples"][0]["business_name"] == "Caf\u00e9"
+
+
+def test_blocking_chunk_boundaries_and_server_side_search():
+    """600 reference rows span three 256-row chunks; every row must still find its twin."""
+    n = 600
+    hdr = "entity_id,business_name,business_address,country\n"
+    a = "".join(f"A{i},Company{i:04d} Trading,{i} Market Road Pune,India\n" for i in range(n))
+    b = "".join(f"B{i},COMPANY{i:04d} TRADING PVT LTD,{i} MARKET RD PUNE,India\n" for i in range(n))
+    jid, job = _run(hdr + a, hdr + b)
+    assert job["status"] == "COMPLETED", job
+    assert client.get(f"/jobs/{jid}/analytics").json()["total_blocked"] == n * 6
+
+    found, page = set(), 1
+    while True:
+        rows = client.get(f"/jobs/{jid}/results?decision=MATCH&page={page}&page_size=500").json()
+        if not rows:
+            break
+        found |= {(p["record_a_id"], p["record_b_id"]) for p in rows}
+        page += 1
+    assert all((f"A{i}", f"B{i}") in found for i in range(n)), "a true pair was lost at a chunk boundary"
+
+    r = client.get(f"/jobs/{jid}/results?q=company0599&page_size=50")
+    assert r.status_code == 200 and int(r.headers["X-Total-Count"]) >= 1
+    assert all("company0599" in str(p["record_a_data"]).lower() + str(p["record_b_data"]).lower() for p in r.json())

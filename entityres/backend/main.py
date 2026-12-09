@@ -396,6 +396,7 @@ def get_job_results(
     job_id: str,
     response: Response,
     decision: Optional[str] = None,
+    q: Optional[str] = Query(None, max_length=200),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=500),
 ):
@@ -406,6 +407,18 @@ def get_job_results(
     pairs = job["pairs"]
     if decision:
         pairs = [p for p in pairs if p["decision"] == decision]
+    if q and q.strip():
+        needle = q.strip().lower()
+
+        def _hit(p: dict[str, Any]) -> bool:
+            blob = " ".join(
+                [str(p["record_a_id"]), str(p["record_b_id"])]
+                + [str(v) for v in (p.get("record_a_data") or {}).values() if v]
+                + [str(v) for v in (p.get("record_b_data") or {}).values() if v]
+            ).lower()
+            return needle in blob
+
+        pairs = [p for p in pairs if _hit(p)]
     response.headers["X-Total-Count"] = str(len(pairs))
     start = (page - 1) * page_size
     return pairs[start : start + page_size]
