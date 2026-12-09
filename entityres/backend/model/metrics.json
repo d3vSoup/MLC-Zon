@@ -1,0 +1,11 @@
+{
+  "train_pairs": 20772,
+  "val_pairs": 6925,
+  "positives": 12774,
+  "negatives": 14923,
+  "val_f05": 0.9929,
+  "val_precision": 0.9949,
+  "val_recall": 0.985,
+  "val_brier": 0.00624,
+  "num_trees": 110
+}

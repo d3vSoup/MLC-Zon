@@ -4,9 +4,9 @@ import TopBar from './components/TopBar';
 
 const PROBE_EXAMPLES = [
   {
-    id: 'indic',
+    id: 'indic_bn',
     title: '01 · Indic Bengali Script',
-    sub: 'Cross-script transliteration + Plot/HN noise',
+    sub: 'S1-755362802 ↔ S3-440254853 · Kolkata WB',
     a: {
       name: 'Prabhav Business Center',
       address: '797, Lake Town Block A, Kolkata, Howrah, West Bengal',
@@ -19,48 +19,48 @@ const PROBE_EXAMPLES = [
     },
   },
   {
-    id: 'us',
-    title: '02 · US Abbreviations',
-    sub: 'Accents, Drive ↔ Dr, NC ↔ North Carolina',
+    id: 'indic_hi',
+    title: '02 · Devanagari Translit',
+    sub: 'S1-719919136 ↔ S2-680886210 · New Delhi',
     a: {
-      name: "Orelee's Barbershop",
-      address: '1795 Westchester Drive, High Point, NC',
-      country: 'US',
+      name: 'Al Blue Consultancy Limited',
+      address: '24/7-A, Second Floor Tilak Nagar, New Delhi, West Delhi, Delhi',
+      country: 'India',
     },
     b: {
-      name: "Orelee's (Barbershop)",
-      address: '#1795 Westchester Dr, North Carolina, High Point',
-      country: 'US',
+      name: 'अल ब्लू कंसल्टेंसी लिमिटेड',
+      address: 'SECOND FLOOR TILAK NAGAR, 24/7-A, NEW DELHI, WEST DELHI, Delhi',
+      country: 'India',
     },
   },
   {
     id: 'france',
     title: '03 · France Zero-Shot',
-    sub: 'French accents, EURL suffix, BD. & N° forms',
+    sub: 'S1-156285671 ↔ S3-871416040 · Bordeaux',
     a: {
-      name: 'Team Ecole',
-      address: '175 Boulevard du Président Franklin Roosevelt, Bordeaux',
+      name: '<< Team Ecole',
+      address: '175 Boulevard du Président Franklin Roosevelt, Bordeaux, Nouvelle-Aquitaine',
       country: 'France',
     },
     b: {
-      name: 'Team Ecole EURL',
-      address: 'N° 175 BD. DU PRÉSIDENT FRANKLIN ROOSEVELT, BORDEAUX',
+      name: '<< Team Ecole EURL',
+      address: 'N° 175 Boulevard Du President Franklin Roosevelt, Bordeaux, Gironde',
       country: 'France',
     },
   },
   {
     id: 'decoy',
-    title: '04 · Twin-World Decoy',
-    sub: 'Identical brand name at conflicting street & city',
+    title: '04 · Same-City Negative',
+    sub: 'S1-597762257 ↔ S2-680886210 · New Delhi',
     a: {
-      name: 'Team Ecole',
-      address: '175 Boulevard du Président Franklin Roosevelt, Bordeaux',
-      country: 'France',
+      name: 'Green Logistics Private Limited',
+      address: 'E-7, Second Floor, New Delhi, South Delhi, Delhi',
+      country: 'India',
     },
     b: {
-      name: 'Team Ecole France SAS',
-      address: '12 Rue de la Paix, 75001 Paris',
-      country: 'France',
+      name: 'अल ब्लू कंसल्टेंसी लिमिटेड',
+      address: 'SECOND FLOOR TILAK NAGAR, 24/7-A, NEW DELHI, WEST DELHI, Delhi',
+      country: 'India',
     },
   },
 ];
@@ -68,7 +68,7 @@ const PROBE_EXAMPLES = [
 export default function ProbeView({ canMap, lastJobId, jobCompleted, setView, onReset }) {
   const [recA, setRecA] = useState(PROBE_EXAMPLES[0].a);
   const [recB, setRecB] = useState(PROBE_EXAMPLES[0].b);
-  const [activePreset, setActivePreset] = useState('indic');
+  const [activePreset, setActivePreset] = useState('indic_bn');
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
 

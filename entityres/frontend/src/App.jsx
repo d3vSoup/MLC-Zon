@@ -477,7 +477,7 @@ function LandingView({ onOpenWorkspace, onOpenProbe, onQuickRun, busyPreset }) {
               Live Case Walkthrough — Cross-Script India Entity
             </div>
             <blockquote className="text-2xl font-semibold leading-snug tracking-[-0.02em] text-[var(--paper)] sm:text-3xl">
-              &ldquo;Prabhav Business Center in West Bengal vs. Mr Prabhav Business Services at Plot 334 797, পশ্চিমবঙ্গ — transliterated, skeleton-hashed, and linked at 98.4% confidence while rejecting lookalike branch decoys.&rdquo;
+              &ldquo;Al Blue Consultancy Limited in New Delhi vs. अल ब्लू कंसल्टेंसी लिमिटेड — transliterated from Devanagari into Latin phonetics, skeleton-hashed, and matched by LightGBM while rejecting same-city Second Floor non-matches.&rdquo;
             </blockquote>
             <div className="mt-8 font-mono text-[11px] uppercase tracking-[0.1em] text-[var(--faint)]">
               Indic Brahmic Transliteration · House-Number Verification · Twin-World Defense

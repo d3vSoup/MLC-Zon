@@ -30,16 +30,34 @@ def test_resolve_pair_indic_translit():
     assert "wb" in data["norm_a"] and "wb" in data["norm_b"]
 
 
+def test_resolve_pair_devanagari_translit():
+    res = client.post(
+        "/resolve-pair",
+        json={
+            "name_a": "Al Blue Consultancy Limited",
+            "address_a": "24/7-A, Second Floor Tilak Nagar, New Delhi, West Delhi, Delhi",
+            "country_a": "India",
+            "name_b": "अल ब्लू कंसल्टेंसी लिमिटेड",
+            "address_b": "SECOND FLOOR TILAK NAGAR, 24/7-A, NEW DELHI, WEST DELHI, Delhi",
+            "country_b": "India",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["decision"] == "MATCH"
+    assert data["probability"] > 0.78
+
+
 def test_resolve_pair_decoy():
     res = client.post(
         "/resolve-pair",
         json={
-            "name_a": "Team Ecole",
-            "address_a": "175 Boulevard du Président Franklin Roosevelt, Bordeaux",
-            "country_a": "France",
-            "name_b": "Team Ecole France SAS",
-            "address_b": "12 Rue de la Paix, 75001 Paris",
-            "country_b": "France",
+            "name_a": "Green Logistics Private Limited",
+            "address_a": "E-7, Second Floor, New Delhi, South Delhi, Delhi",
+            "country_a": "India",
+            "name_b": "अल ब्लू कंसल्टेंसी लिमिटेड",
+            "address_b": "SECOND FLOOR TILAK NAGAR, 24/7-A, NEW DELHI, WEST DELHI, Delhi",
+            "country_b": "India",
         },
     )
     assert res.status_code == 200

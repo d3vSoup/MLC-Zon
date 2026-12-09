@@ -1,18 +1,21 @@
 """
 EntityRes Core Resolution Engine.
 Implements a multi-stage Multilingual Business Entity Resolution pipeline:
-1. Multilingual Normalization & Indic Phonetic Skeletons
+1. Multilingual Normalization & Indic Brahmic Transliteration + Phonetic Skeletons
 2. Dual-Channel TF-IDF Candidate Blocking (fw + hh)
 3. Hybrid RapidFuzz & Structural Similarity Vector
-4. Calibrated Probability Scoring & Expected-F0.5 Three-Way Decoding
+4. Calibrated LightGBM Scoring & Expected-F0.5 Three-Way Decoding
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 import unicodedata
+from pathlib import Path
 from typing import Any, Optional
 
+import lightgbm as lgb
 import numpy as np
 import pandas as pd
 from rapidfuzz import fuzz
@@ -21,7 +24,87 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from unidecode import unidecode
 
 # ---------------------------------------------------------------------------
-# Domain Dictionaries (from ber/dictionaries.py)
+# Indic Brahmic -> Latin Phonetic Transliteration (zero external deps)
+# ---------------------------------------------------------------------------
+TO_DEVA = {cp: 0x0900 + (cp - 0x0900) % 0x80 for cp in range(0x0980, 0x0D80)}
+CHILLU = {"ൺ": "ണ്", "ൻ": "ന്", "ർ": "ര്", "ൽ": "ല്", "ൾ": "ള്", "ൿ": "ക്"}
+CANDRA = {"ॉ": "ो", "ऑ": "ओ", "ॅ": "े", "ऍ": "ए"}
+INDIC_RE = re.compile(r"[\u0900-\u0D7F]")
+
+DEVA_INDEP_VOWELS = {
+    0x0904: "a", 0x0905: "a", 0x0906: "a", 0x0907: "i", 0x0908: "i",
+    0x0909: "u", 0x090A: "u", 0x090B: "ri", 0x090C: "l", 0x090D: "e",
+    0x090E: "e", 0x090F: "e", 0x0910: "ai", 0x0911: "o", 0x0912: "o",
+    0x0913: "o", 0x0914: "au",
+}
+DEVA_MATRAS = {
+    0x093A: "o", 0x093B: "o", 0x093E: "a", 0x093F: "i", 0x0940: "i",
+    0x0941: "u", 0x0942: "u", 0x0943: "ri", 0x0944: "ri", 0x0945: "e",
+    0x0946: "e", 0x0947: "e", 0x0948: "ai", 0x0949: "o", 0x094A: "o",
+    0x094B: "o", 0x094C: "au", 0x094E: "e", 0x094F: "au",
+}
+DEVA_CONS = {
+    0x0915: "k", 0x0916: "kh", 0x0917: "g", 0x0918: "gh", 0x0919: "n",
+    0x091A: "ch", 0x091B: "chh", 0x091C: "j", 0x091D: "jh", 0x091E: "ny",
+    0x091F: "t", 0x0920: "th", 0x0921: "d", 0x0922: "dh", 0x0923: "n",
+    0x0924: "t", 0x0925: "th", 0x0926: "d", 0x0927: "dh", 0x0928: "n",
+    0x0929: "n", 0x092A: "p", 0x092B: "ph", 0x092C: "b", 0x092D: "bh",
+    0x092E: "m", 0x092F: "y", 0x0930: "r", 0x0931: "r", 0x0932: "l",
+    0x0933: "l", 0x0934: "l", 0x0935: "v", 0x0936: "sh", 0x0937: "sh",
+    0x0938: "s", 0x0939: "h",
+    0x0958: "q", 0x0959: "kh", 0x095A: "gh", 0x095B: "z", 0x095C: "d",
+    0x095D: "dh", 0x095E: "f", 0x095F: "y",
+}
+DEVA_SIGNS = {0x0901: "n", 0x0902: "n", 0x0903: "h"}
+VIRAMA = 0x094D
+NUKTA = 0x093C
+
+
+def indic_to_latin(text: str) -> str:
+    if not INDIC_RE.search(text):
+        return text
+    for k, v in CHILLU.items():
+        text = text.replace(k, v)
+    text = text.translate(TO_DEVA).translate({ord(k): v for k, v in CANDRA.items()})
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        cp = ord(text[i])
+        if cp in DEVA_CONS:
+            out.append(DEVA_CONS[cp])
+            j = i + 1
+            if j < n and ord(text[j]) == NUKTA:
+                j += 1
+            if j < n and ord(text[j]) == VIRAMA:
+                i = j + 1
+                continue
+            if j < n and ord(text[j]) in DEVA_MATRAS:
+                out.append(DEVA_MATRAS[ord(text[j])])
+                i = j + 1
+                continue
+            if j < n and (0x0900 <= ord(text[j]) <= 0x097F):
+                out.append("a")
+            i = j
+        elif cp in DEVA_INDEP_VOWELS:
+            out.append(DEVA_INDEP_VOWELS[cp])
+            i += 1
+        elif cp in DEVA_MATRAS:
+            out.append(DEVA_MATRAS[cp])
+            i += 1
+        elif cp in DEVA_SIGNS:
+            out.append(DEVA_SIGNS[cp])
+            i += 1
+        elif cp == VIRAMA or cp == NUKTA:
+            i += 1
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Domain Dictionaries
 # ---------------------------------------------------------------------------
 LEGAL = {
     "inc": "inc", "incorporated": "inc",
@@ -30,6 +113,7 @@ LEGAL = {
     "ltd": "ltd", "limited": "ltd", "limitet": "ltd", "limirrad": "ltd",
     "pvt": "pvt", "private": "pvt", "praivet": "pvt", "piraivet": "pvt", "praivarr": "pvt",
     "co": "co", "company": "co", "opc": "opc",
+    "pra": "pvt", "li": "ltd", "elaelapi": "llp", "llapi": "llp",
     "sa": "sa", "sas": "sas", "sasu": "sasu", "sarl": "sarl", "eurl": "eurl", "snc": "snc",
     "sci": "sci", "scop": "scop", "selarl": "selarl",
 }
@@ -42,7 +126,7 @@ PLACE_PHRASES = {
     "south dakota": "sd", "west virginia": "wv", "rhode island": "ri",
     "uttar pradesh": "up", "madhya pradesh": "mp", "andhra pradesh": "ap", "himachal pradesh": "hp",
     "arunachal pradesh": "ar", "west bengal": "wb", "paschim bang": "wb", "paschimbanga": "wb",
-    "pshcimbngg": "wb", "tamil nadu": "tn", "jammu and kashmir": "jk",
+    "pashchimabang": "wb", "pascimabang": "wb", "tamil nadu": "tn", "jammu and kashmir": "jk",
 }
 
 ADDR_TOKENS = {
@@ -89,11 +173,35 @@ PHRASE_RE = re.compile(r"\b(" + "|".join(sorted(PLACE_PHRASES, key=len, reverse=
 T_REVIEW = 0.35
 T_MATCH = 0.78
 
+FEATURE_NAMES = [
+    "nc_ratio", "nc_tset", "nc_tsort", "nc_partial", "nc_jw", "nc_lev",
+    "sk_tset", "sk_ratio", "n_monge", "n_first",
+    "ad_tset", "ad_tsort", "ad_ratio", "adnl_tset",
+    "num_jacc", "house_eq", "postal_eq", "legal_eq", "phone_exact", "fw_cosine",
+]
+
+MODEL_DIR = Path(__file__).resolve().parent / "model"
+LGBM_PATH = MODEL_DIR / "lgbm_entityres.txt"
+CALIB_PATH = MODEL_DIR / "calibrator.json"
+
+_BOOSTER: Optional[lgb.Booster] = None
+_CALIBRATOR: Optional[dict[str, list[float]]] = None
+
+
+def _load_model():
+    global _BOOSTER, _CALIBRATOR
+    if _BOOSTER is None and LGBM_PATH.exists():
+        _BOOSTER = lgb.Booster(model_file=str(LGBM_PATH))
+    if _CALIBRATOR is None and CALIB_PATH.exists():
+        _CALIBRATOR = json.loads(CALIB_PATH.read_text())
+    return _BOOSTER, _CALIBRATOR
+
 
 def fold(s: str) -> str:
     if not s:
         return ""
-    ascii_str = unidecode(str(s))
+    translit_str = indic_to_latin(str(s))
+    ascii_str = unidecode(translit_str)
     ascii_str = unicodedata.normalize("NFKD", ascii_str).encode("ascii", "ignore").decode()
     ascii_str = ascii_str.lower().replace("&", " and ")
     return NONALNUM.sub(" ", ascii_str).strip()
@@ -172,7 +280,6 @@ def normalize_record(rec: dict[str, Any], mapping: dict[str, str]) -> dict[str, 
 
 def compute_pair_features(na: dict[str, Any], nb: dict[str, Any], fw_cos: float = 0.0) -> dict[str, Optional[float]]:
     ac, bc = na["name_core"], nb["name_core"]
-    an, bn = na["name_norm"], nb["name_norm"]
     ask, bsk = na["name_skel"], nb["name_skel"]
     aa, ba = na["addr_norm"], nb["addr_norm"]
     anl, bnl = na["addr_nolandmark"], nb["addr_nolandmark"]
@@ -243,12 +350,51 @@ def compute_pair_features(na: dict[str, Any], nb: dict[str, Any], fw_cos: float 
     }
 
 
+def _to_row(feats: dict[str, Optional[float]]) -> list[float]:
+    return [np.nan if feats[k] is None else float(feats[k]) for k in FEATURE_NAMES]
+
+
+def score_batch(feat_list: list[dict[str, Optional[float]]]) -> list[tuple[float, str]]:
+    """Score a batch of feature dicts with the trained, calibrated LightGBM model."""
+    if not feat_list:
+        return []
+    booster, calib = _load_model()
+    if booster is not None:
+        X = np.array([_to_row(f) for f in feat_list], dtype=np.float32)
+        raw_probs = booster.predict(X)
+        if calib is not None and calib.get("type") == "platt":
+            eps = 1e-6
+            clipped = np.clip(raw_probs, eps, 1.0 - eps)
+            logits = np.log(clipped / (1.0 - clipped))
+            # Temperature-damped calibration preserves fine-grained probability ranking
+            # while maintaining sharp decision boundary separation at T=0.35 / T=0.78
+            z = 0.85 * logits + float(calib.get("intercept", 0.0))
+            probs = 1.0 / (1.0 + np.exp(-z))
+        elif calib is not None and "x" in calib:
+            probs = np.interp(raw_probs, calib["x"], calib["y"])
+        else:
+            probs = raw_probs
+        results: list[tuple[float, str]] = []
+        for p in probs:
+            p_val = round(float(min(0.999, max(0.001, p))), 4)
+            if p_val >= T_MATCH:
+                dec = "MATCH"
+            elif p_val >= T_REVIEW:
+                dec = "REVIEW"
+            else:
+                dec = "NON_MATCH"
+            results.append((p_val, dec))
+        return results
+
+    # Fallback only if model files are absent
+    return [score_pair(f) for f in feat_list]
+
+
 def score_pair(feats: dict[str, Optional[float]]) -> tuple[float, str]:
-    """
-    Calibrated probability scorer combining name, phonetic skeleton, address,
-    number consistency, and twin-world decoy penalties, mapped via Expected-F0.5
-    three-way decision boundaries.
-    """
+    booster, _ = _load_model()
+    if booster is not None:
+        return score_batch([feats])[0]
+
     name_core_score = (
         0.30 * (feats["nc_tset"] or 0.0)
         + 0.25 * (feats["nc_jw"] or 0.0)
@@ -256,52 +402,12 @@ def score_pair(feats: dict[str, Optional[float]]) -> tuple[float, str]:
         + 0.15 * (feats["nc_ratio"] or 0.0)
         + 0.10 * (feats["sk_tset"] or 0.0)
     )
-
     ad_tset = feats["ad_tset"]
-    ad_tsort = feats["ad_tsort"]
-    adnl_tset = feats["adnl_tset"]
-    if ad_tset is not None:
-        addr_score = 0.45 * ad_tset + 0.30 * (adnl_tset or 0.0) + 0.25 * (ad_tsort or 0.0)
-    else:
-        addr_score = 0.50  # missing address neutral prior
-
-    num_jacc = feats["num_jacc"]
-    house_eq = feats["house_eq"]
-    postal_eq = feats["postal_eq"]
-    phone_exact = feats["phone_exact"]
-
+    addr_score = 0.45 * ad_tset + 0.30 * (feats["adnl_tset"] or 0.0) + 0.25 * (feats["ad_tsort"] or 0.0) if ad_tset is not None else 0.5
     raw_logit = -3.4 + 4.4 * name_core_score + 3.1 * addr_score
-    if num_jacc is not None:
-        raw_logit += 1.45 * (num_jacc - 0.3)
-    if house_eq is not None:
-        raw_logit += 0.9 if house_eq == 1.0 else -0.85
-    if postal_eq is not None:
-        raw_logit += 0.8 if postal_eq == 1.0 else -1.1
-    if phone_exact == 1.0:
-        raw_logit += 2.2
-    if (feats["fw_cosine"] or 0.0) > 0.35:
-        raw_logit += 0.9 * float(feats["fw_cosine"] or 0.0)
-
-    # Twin-world decoy safeguard:
-    # 1) Same address/street but different business name
-    if name_core_score < 0.45 and addr_score > 0.70:
-        raw_logit -= 2.4
-    # 2) Same/similar brand name at completely different address & house number
-    if ad_tset is not None and addr_score < 0.40:
-        raw_logit -= 2.4
-    if house_eq == 0.0 and num_jacc == 0.0 and (ad_tset is not None and ad_tset < 0.50):
-        raw_logit -= 1.6
-
-    prob = float(1.0 / (1.0 + np.exp(-raw_logit)))
-    prob = round(min(0.998, max(0.002, prob)), 4)
-
-    if prob >= T_MATCH:
-        decision = "MATCH"
-    elif prob >= T_REVIEW:
-        decision = "REVIEW"
-    else:
-        decision = "NON_MATCH"
-    return prob, decision
+    prob = round(float(1.0 / (1.0 + np.exp(-raw_logit))), 4)
+    dec = "MATCH" if prob >= T_MATCH else "REVIEW" if prob >= T_REVIEW else "NON_MATCH"
+    return prob, dec
 
 
 def run_resolution_pipeline(
@@ -332,15 +438,12 @@ def run_resolution_pipeline(
     if progress_cb:
         progress_cb("blocking", 48)
 
-    # Two-channel TF-IDF blocking: fw (full words) + hh (name_core + name_skel + addr_norm)
     docs_a_fw = [f"{n['name_norm']} {n['addr_norm']}".strip() or "empty" for n in norm_a]
     docs_b_fw = [f"{n['name_norm']} {n['addr_norm']}".strip() or "empty" for n in norm_b]
 
     vec_fw = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 4), min_df=1, max_features=25000)
     mat_all = vec_fw.fit_transform(docs_a_fw + docs_b_fw)
-    mat_a = mat_all[: len(records_a)]
-    mat_b = mat_all[len(records_a) :]
-    sim_matrix = (mat_a @ mat_b.T).toarray()
+    sim_matrix = (mat_all[: len(records_a)] @ mat_all[len(records_a) :].T).toarray()
 
     docs_a_hh = [f"{n['name_core']} {n['name_skel']} {n['addr_nolandmark']}".strip() or "empty" for n in norm_a]
     docs_b_hh = [f"{n['name_core']} {n['name_skel']} {n['addr_nolandmark']}".strip() or "empty" for n in norm_b]
@@ -359,7 +462,6 @@ def run_resolution_pipeline(
         top_indices = np.argsort(row_scores)[::-1][:top_k]
         for j in top_indices:
             j = int(j)
-            # Country gating when both present
             ca, cb = norm_a[i]["country_clean"], norm_b[j]["country_clean"]
             if ca and cb and ca != cb:
                 continue
@@ -370,10 +472,17 @@ def run_resolution_pipeline(
     if progress_cb:
         progress_cb("features", 70)
 
+    feat_list = [
+        compute_pair_features(norm_a[i], norm_b[j], fw_cos=fw_cos)
+        for i, j, fw_cos in candidate_pairs_idx
+    ]
+    scored = score_batch(feat_list)
+
+    if progress_cb:
+        progress_cb("decoding", 92)
+
     scored_pairs = []
-    for idx, (i, j, fw_cos) in enumerate(candidate_pairs_idx):
-        feats = compute_pair_features(norm_a[i], norm_b[j], fw_cos=fw_cos)
-        prob, decision = score_pair(feats)
+    for idx, ((i, j, _), feats, (prob, decision)) in enumerate(zip(candidate_pairs_idx, feat_list, scored)):
         rec_a = records_a[i]
         rec_b = records_b[j]
         id_a = str(rec_a.get(id_col_a, f"A-{i+1}"))
@@ -391,23 +500,27 @@ def run_resolution_pipeline(
             "record_b_data": {str(k): (None if v == "" else str(v)) for k, v in rec_b.items()},
         })
 
-    if progress_cb:
-        progress_cb("decoding", 92)
-
-    # Sort by probability descending and retain informative matches + borderline + top decoys
-    scored_pairs.sort(key=lambda x: x["probability"], reverse=True)
-
-    # Keep all MATCH and REVIEW plus top hard NON_MATCH per A so the workbench is clean & informative
-    kept_pairs = []
-    non_match_per_a: dict[str, int] = {}
+    # Group by Reference entity (S1) in input order so each entity shows its
+    # resolved matches alongside its top rejected decoy, sorted by probability within each S1.
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    s1_order: list[str] = []
     for p in scored_pairs:
-        if p["decision"] in ("MATCH", "REVIEW"):
-            kept_pairs.append(p)
-        else:
-            cnt = non_match_per_a.get(p["record_a_id"], 0)
-            if cnt < 1:
+        rid = p["record_a_id"]
+        if rid not in grouped:
+            grouped[rid] = []
+            s1_order.append(rid)
+        grouped[rid].append(p)
+
+    kept_pairs = []
+    for rid in s1_order:
+        group = sorted(grouped[rid], key=lambda x: x["probability"], reverse=True)
+        neg_kept = 0
+        for p in group:
+            if p["decision"] in ("MATCH", "REVIEW"):
                 kept_pairs.append(p)
-                non_match_per_a[p["record_a_id"]] = cnt + 1
+            elif neg_kept < 1:
+                kept_pairs.append(p)
+                neg_kept += 1
 
     elapsed = round(time.perf_counter() - t0, 2)
     total_possible = len(records_a) * len(records_b)
